@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from codegraph.commands.index import _close_superseded_live_versions, ingest_commit
+from codegraph.commands.index import ingest_commit
 from codegraph.git.history import CommitInfo
 from codegraph.models import CodeNode
 from codegraph.storage import (
@@ -146,17 +146,3 @@ def test_reingesting_an_older_commit_does_not_fork_versions(tmp_path: Path) -> N
     assert len(versions) == 1
     assert versions[0].valid_to is None
     assert versions[0].commit_sha == newer_sha
-
-
-def test_legacy_duplicate_live_versions_are_repaired() -> None:
-    """A pre-existing DB with two live versions is normalised to one."""
-    older = _node("v-old", 24, 28, NOW - timedelta(hours=1), None)
-    newer = _node("v-new", 24, 28, NOW, None)
-    dead = _node("v-dead", 1, 3, NOW - timedelta(days=2), NOW - timedelta(days=1))
-
-    repaired = _close_superseded_live_versions([older, newer, dead])
-
-    assert repaired == 1
-    assert older.valid_to == NOW
-    assert newer.valid_to is None
-    assert dead.valid_to == NOW - timedelta(days=1)

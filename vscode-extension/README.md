@@ -2,10 +2,10 @@
 
 Right-click a line → **CodeGraph: Show decision** to see why that line exists.
 
-The panel shows the decision bound to that line and labels how it was found
-(`line`, `file`, `commit`, `dir`). When nothing is bound to the exact line but the
-file is governed by an ADR, the panel lists those governing decisions instead of
-claiming there is no record.
+The panel displays the recorded reason and source for the symbol under the cursor.
+When a query yields file, commit, or directory context, the panel labels it as context.
+Use **Open source** to read a local ADR or the Git commit.
+Index the active workspace folder directly from the panel when a graph is missing.
 
 ## Commands
 
@@ -26,6 +26,8 @@ npm run compile
 # F5 in VSCode to launch Extension Development Host
 ```
 
-Requires the `codegraph` CLI on PATH (or set `codegraph.cliPath`). The panel reads
+Install the VSIX from GitHub Releases when it appears as a release asset.
+The extension requires the matching `codegraphx` CLI on PATH. Set
+`codegraph.cliPath` in user settings if your environment keeps it elsewhere. The panel reads
 `codegraph why --json`; the contract is documented in
 [`docs/json-contract.md`](../docs/json-contract.md) and pinned by tests.

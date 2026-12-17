@@ -34,10 +34,10 @@ def _parse_patch_lines(patch: str) -> list[int]:
             continue
         if not in_hunk:
             continue
-        if raw.startswith("+") and not raw.startswith("+++"):
+        if raw.startswith("+"):
             lines.append(new_ln)
             new_ln += 1
-        elif raw.startswith("-") and not raw.startswith("---"):
+        elif raw.startswith("-"):
             continue
         elif raw.startswith("\\"):
             continue
@@ -60,7 +60,7 @@ def get_changed_lines(repo_path: Path, commit_sha: str) -> dict[str, list[int]]:
     if cached is not None:
         return cached
 
-    from git import InvalidGitRepositoryError, Repo
+    from git import NULL_TREE, InvalidGitRepositoryError, Repo
 
     repo = _REPOS.get(str(root))
     if repo is None:
@@ -79,10 +79,14 @@ def get_changed_lines(repo_path: Path, commit_sha: str) -> dict[str, list[int]]:
 
     out: dict[str, list[int]] = {}
     try:
+        shallow = Path(repo.common_dir) / "shallow"  # type: ignore[attr-defined]
+        if shallow.is_file() and commit_sha in shallow.read_text(encoding="ascii").splitlines():
+            # Git has no parent blob here, so the boundary cannot prove changed lines.
+            return {}
         if commit.parents:
             diffs = commit.parents[0].diff(commit, create_patch=True, unified=3)
         else:
-            diffs = commit.diff(NULL_TREE(repo), create_patch=True, unified=3)
+            diffs = commit.diff(NULL_TREE, create_patch=True, unified=3)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Diff failed for %s: %s", commit_sha, exc)
         return {}
@@ -108,8 +112,3 @@ def get_changed_lines(repo_path: Path, commit_sha: str) -> dict[str, list[int]]:
             out[rel] = touched
     _PATCH_CACHE[key] = out
     return out
-
-
-def NULL_TREE(repo):
-    """Empty tree object used as parent for root commits."""
-    return repo.tree("4b825dc642cb6eb9a060e54bf8d69288fbee4904")

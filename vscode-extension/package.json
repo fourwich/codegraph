@@ -2,18 +2,26 @@
   "name": "codegraph-vscode",
   "displayName": "CodeGraph",
   "description": "Show design decisions behind a line of code",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "fourwich",
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Other", "Visualization"],
   "activationEvents": [
     "onLanguage:typescript",
+    "onLanguage:typescriptreact",
+    "onLanguage:javascript",
+    "onLanguage:javascriptreact",
     "onLanguage:python",
     "onLanguage:java",
     "onLanguage:go",
     "onLanguage:rust",
     "onLanguage:cpp"
   ],
+  "repository": { "type": "git", "url": "https://github.com/fourwich/codegraph.git" },
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": false
+  },
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
@@ -44,6 +52,7 @@
         "codegraph.cliPath": {
           "type": "string",
           "default": "codegraph",
+          "scope": "machine",
           "description": "Path to the codegraph CLI"
         },
         "codegraph.autoIndex": {
@@ -62,7 +71,7 @@
   "dependencies": {},
   "devDependencies": {
     "@types/node": "^20.11.0",
-    "@types/vscode": "^1.146.0",
+    "@types/vscode": "1.85.0",
     "typescript": "^5.3.0"
   }
 }

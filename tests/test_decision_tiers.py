@@ -26,6 +26,7 @@ from codegraph.storage import (
     connect,
     db_path_for_root,
     init_schema,
+    insert_decision_links,
     insert_decisions,
     insert_nodes,
 )
@@ -170,6 +171,7 @@ def _seed(tmp_path: Path) -> None:
             file_path="src/x.py", tier=DecisionTier.DECISION,
         )
         insert_decisions(conn, [event, decision])
+        insert_decision_links(conn, [("ev", "n1", "src/x.py", 3), ("dec", "n1", "src/x.py", 6)])
     finally:
         conn.close()
 

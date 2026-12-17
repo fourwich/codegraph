@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timezone
+import sqlite3
+import uuid
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import replace as replace_commit
+from datetime import datetime, timedelta, timezone
+from hashlib import blake2b
 from pathlib import Path
 
 import typer
@@ -22,7 +28,7 @@ from codegraph.models import (
     Edge,
     normalize_location_path,
 )
-from codegraph.parser.base import BaseParser
+from codegraph.parser.base import CallSite
 from codegraph.parser.registry import get_parser_for_path, is_supported_source
 from codegraph.storage import (
     clear_graph,
@@ -31,20 +37,19 @@ from codegraph.storage import (
     count_edges,
     count_nodes,
     db_path_for_root,
-    init_schema,
+    get_index_state,
     insert_decision_links,
     insert_decisions,
     insert_edges,
     insert_nodes,
     load_edges,
     load_nodes,
-    replace_graph_rows,
+    query_all_decisions,
+    set_index_state,
 )
 
 console = Console()
 logger = logging.getLogger(__name__)
-
-MAX_CHANGED_LINES = 1000  # skip line-binding on huge diffs
 
 # A decision that claims thousands of lines is not a line-level fact.
 MAX_BINDING_FILES = 10
@@ -95,12 +100,7 @@ SKIP_DIRS = {
     "vendor",
 }
 
-INDEX_STEPS: list[str] = [
-    "Walk Git history",
-    "Parse snapshots with tree-sitter",
-    "Extract decisions from commits/ADRs",
-    "Write graph store",
-]
+INDEX_FORMAT = 2
 
 
 def resolve_repo_path(path: Path) -> Path:
@@ -128,78 +128,45 @@ def parse_source_text(path_str: str, text: str) -> tuple[list[CodeNode], list[Ed
     return nodes, edges
 
 
-def _node_source(text: str, node: CodeNode) -> str:
-    """Return the source lines a node version covers."""
-    lines = text.splitlines()
-    return "\n".join(lines[node.line_start - 1 : node.line_end])
-
-
 def _as_utc(value: datetime) -> datetime:
-    """Return a timezone-aware datetime so versions can be compared."""
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
-def _has_unchanged_live_version(
-    versions: list[CodeNode],
-    node: CodeNode,
-    text: str,
-    history,
-    rel_path: str,
-    text_cache: dict[tuple[str, str], str],
-    commit_timestamp: datetime | None = None,
-) -> bool:
-    """True when this commit must not open a new version of the symbol.
+def _identify_nodes(nodes: list[CodeNode]) -> list[CodeNode]:
+    """Return declarations in parent order with identities independent of line numbers."""
+    by_uid = {node.uid: node for node in nodes}
+    ordered: dict[str, CodeNode] = {}
+    counts: Counter[tuple[str, str, str, str, str]] = Counter()
+    siblings = Counter((n.parent_uid, n.kind, n.name, n.signature) for n in nodes)
 
-    Two cases:
-
-    * a live version already covers the same range *and* the same source text, so
-      the symbol did not change;
-    * a live version was created by a **later** commit. This happens when history
-      is re-read after an amend, rebase or reset, and the stored graph is already
-      newer than the commit being ingested. Opening a version for the older
-      commit would close the newer one at an earlier instant and invert the
-      timeline.
-    """
-    for prev in versions:
-        if prev.valid_to is not None:
-            continue
-        if commit_timestamp is not None and _as_utc(prev.valid_from) > _as_utc(
-            commit_timestamp
+    def identify(node: CodeNode) -> None:
+        if node.uid in ordered:
+            return
+        parent = by_uid.get(node.parent_uid or "")
+        if parent is not None:
+            identify(parent)
+        scope = parent.identity if parent is not None else ""
+        duplicate = siblings[(node.parent_uid, node.kind, node.name, node.signature)] > 1
+        key = (scope, node.kind, node.name, node.signature, node.source_digest if duplicate else "")
+        occurrence = counts[key]
+        counts[key] = occurrence + 1
+        if (
+            not scope and node.kind == "function" and node.signature in {"", "()"}
+            and not duplicate
         ):
-            return True
-        if prev.line_start != node.line_start or prev.line_end != node.line_end:
-            continue
-        if prev.commit_sha == node.commit_sha:
-            return True
-        cache_key = (prev.commit_sha, rel_path)
-        prev_text = text_cache.get(cache_key)
-        if prev_text is None:
-            prev_text = history.get_file_at_commit(prev.commit_sha, rel_path)
-            text_cache[cache_key] = prev_text
-        if prev_text and _node_source(prev_text, prev) == _node_source(text, node):
-            return True
-    return False
+            node.identity = node.name
+        else:
+            identity = repr((*key, occurrence)).encode("utf-8")
+            node.identity = blake2b(identity, digest_size=16).hexdigest()
+        ordered[node.uid] = node
+
+    for node in nodes:
+        identify(node)
+    return list(ordered.values())
 
 
-def close_previous_versions(
-    live: dict[tuple[str, str], list[CodeNode]],
-    key: tuple[str, str],
-    when: datetime,
-) -> None:
-    """Set valid_to on open node versions for a (file, name) key."""
-    for node in live.get(key, []):
-        if node.valid_to is None:
-            node.valid_to = when
-
-
-def _live_nodes(live: dict[tuple[str, str], list[CodeNode]]) -> list[CodeNode]:
-    """Return every currently live node version."""
-    return [
-        node
-        for versions in live.values()
-        for node in versions
-        if node.valid_to is None
-    ]
+def _edge_key(edge: Edge) -> tuple[str, str, str]:
+    return edge.from_uid, edge.to_uid, edge.kind
 
 
 def ingest_commit(
@@ -208,67 +175,77 @@ def ingest_commit(
     live: dict[tuple[str, str], list[CodeNode]],
     all_nodes: list[CodeNode],
     all_edges: list[Edge],
-    text_cache: dict[tuple[str, str], str] | None = None,
+    call_sites: dict[str, list[CallSite]] | None = None,
+    active_edges: dict[tuple[str, str, str], Edge] | None = None,
 ) -> None:
-    """Parse changed source files at one commit and version nodes.
-
-    Nodes are versioned first, then call edges are resolved against every symbol
-    live at this commit — including symbols introduced by the same commit in
-    another file. Resolving per file would drop cross-file calls, and the
-    working-tree path already resolves them, so the two would disagree.
-    """
-    cache = text_cache if text_cache is not None else {}
-    parsed: list[tuple[BaseParser, list[CodeNode]]] = []
-    for rel in commit.changed_files:
-        rel_n = normalize_location_path(rel)
-        if is_skipped_path(history.root, rel_n) or not is_supported_source(Path(rel_n)):
+    """Version declarations and re-resolve live edges in the changed snapshot."""
+    calls = call_sites if call_sites is not None else {}
+    previous_edges = active_edges if active_edges is not None else {
+        _edge_key(edge): edge for edge in all_edges if edge.valid_to is None
+    }
+    changed = False
+    files: dict[str, dict[tuple[str, str], CodeNode]] = {}
+    for key, versions in live.items():
+        if versions[-1].valid_to is None:
+            files.setdefault(key[0], {})[key] = versions[-1]
+    for rel in dict.fromkeys(commit.changed_files):
+        path = normalize_location_path(rel)
+        if is_skipped_path(history.root, path) or not is_supported_source(Path(path)):
             continue
-        text = history.get_file_at_commit(commit.sha, rel_n)
-        if not text:
-            close_previous_versions(live, (rel_n, "*"), commit.timestamp)
-            # close all nodes in that file
-            for key in [k for k in live if k[0] == rel_n]:
-                close_previous_versions(live, key, commit.timestamp)
-            continue
-
-        parser = get_parser_for_path(Path(rel_n))
+        parser = get_parser_for_path(Path(path))
         if parser is None:
             continue
-        try:
-            nodes = parser.parse_text(
-                rel_n, text, commit_sha=commit.sha, valid_from=commit.timestamp
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Parse failed at %s %s: %s", commit.sha[:10], rel_n, exc)
+        before = files.get(path, {})
+        if any(_as_utc(node.valid_from) > commit.timestamp for node in before.values()):
             continue
-
-        seen_names = {(n.file_path, n.name) for n in nodes}
-        for key in [k for k in live if k[0] == rel_n and (k[0], k[1]) not in seen_names]:
-            close_previous_versions(live, key, commit.timestamp)
-
-        for node in nodes:
-            key = (node.file_path, node.name)
-            if _has_unchanged_live_version(
-                live.get(key, []), node, text, history, rel_n, cache, commit.timestamp
+        text = history.get_file_at_commit(commit.sha, rel)
+        parsed = parser.parse_text(path, text, commit.sha, commit.timestamp) if text else []
+        calls[path] = list(parser._calls)
+        canonical: dict[str, str] = {}
+        for node in _identify_nodes(parsed):
+            key = (path, node.identity)
+            existing = before.pop(key, None)
+            original_uid = node.uid
+            node.parent_uid = canonical.get(node.parent_uid or "", node.parent_uid)
+            if existing is not None and (
+                existing.uid == node.uid
+                or (
+                    existing.line_start == node.line_start
+                    and existing.line_end == node.line_end
+                    and existing.source_digest == node.source_digest
+                    and existing.parent_uid == node.parent_uid
+                )
             ):
-                # Same symbol, same lines, same source: keep the existing version
-                # instead of forking a second live version.
+                canonical[original_uid] = existing.uid
                 continue
-            # Close every other live version of this symbol before appending.
-            for prev in live.get(key, []):
-                if prev.valid_to is None:
-                    prev.valid_to = commit.timestamp
-            live.setdefault(key, []).append(node)
+            node.lineage = (existing.lineage or existing.uid) if existing else original_uid
+            if existing is not None:
+                existing.valid_to = commit.timestamp
+            canonical[original_uid] = node.uid
+            versions = live.setdefault(key, [])
+            versions.append(node)
             all_nodes.append(node)
-
-        parsed.append((parser, nodes))
-
-    live_scope = _live_nodes(live)
-    for parser, nodes in parsed:
-        try:
-            all_edges.extend(parser.extract_edges(nodes, scope=live_scope))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Edge extract failed for %s: %s", nodes[0].file_path, exc)
+            changed = True
+        for node in before.values():
+            node.valid_to = commit.timestamp
+            changed = True
+    if not changed:
+        return
+    current = [versions[-1] for versions in live.values() if versions[-1].valid_to is None]
+    edge_parser = get_parser_for_path(Path("calls.py"))
+    assert edge_parser is not None
+    resolved = {
+        _edge_key(edge): edge for edge in edge_parser.extract_edges(
+            current, calls=[call for sites in calls.values() for call in sites]
+        )
+    }
+    for edge_key in previous_edges.keys() - resolved.keys():
+        previous_edges.pop(edge_key).valid_to = commit.timestamp
+    for edge_key in sorted(resolved.keys() - previous_edges.keys()):
+        edge = resolved[edge_key]
+        edge.valid_from = commit.timestamp
+        previous_edges[edge_key] = edge
+        all_edges.append(edge)
 
 
 def load_decisions(
@@ -277,6 +254,8 @@ def load_decisions(
     use_llm: bool = False,
     llm_model: str = "llama3.2",
     progress_console: Console | None = None,
+    *,
+    commits: Iterable[CommitInfo] | None = None,
 ) -> list[Decision]:
     """Extract decisions from the repository's own history and documents.
 
@@ -288,7 +267,7 @@ def load_decisions(
             but is stderr when `--json` is in use so stdout stays parseable.
     """
     decisions = extract_all(
-        repo_path, depth=depth, use_llm=use_llm, llm_model=llm_model
+        repo_path, depth=depth, use_llm=use_llm, llm_model=llm_model, commits=commits
     )
     if not decisions:
         (progress_console or console).print(
@@ -328,6 +307,9 @@ def _ingest_working_tree(
     nodes, edges = parse_files_parallel(
         items, commit_sha="WORKTREE", valid_from=now, jobs=jobs
     )
+    for file_nodes in _by_file(nodes).values():
+        for node in _identify_nodes(file_nodes):
+            node.lineage = node.uid
     all_nodes.extend(nodes)
     all_edges.extend(edges)
 
@@ -360,26 +342,11 @@ def parse_governs(text: str) -> list[str]:
     return out
 
 
-def _representative_nodes(nodes: list[CodeNode]) -> list[CodeNode]:
-    """One node per (file, name), preferring the live version.
-
-    Governed bindings must cover a whole file, not just its oldest symbols, so
-    historical duplicates are collapsed before the fan-out cap is applied.
-    """
-    best: dict[tuple[str, str], CodeNode] = {}
+def _by_file(nodes: list[CodeNode]) -> dict[str, list[CodeNode]]:
+    by_file: dict[str, list[CodeNode]] = {}
     for node in nodes:
-        key = (node.file_path, node.name)
-        prev = best.get(key)
-        if prev is None:
-            best[key] = node
-            continue
-        prev_live, node_live = prev.valid_to is None, node.valid_to is None
-        if node_live != prev_live:
-            if node_live:
-                best[key] = node
-        elif _as_utc(node.valid_from) > _as_utc(prev.valid_from):
-            best[key] = node
-    return sorted(best.values(), key=lambda n: n.line_start)
+        by_file.setdefault(node.file_path, []).append(node)
+    return by_file
 
 
 def _governed_nodes(
@@ -397,12 +364,12 @@ def _governed_nodes(
 
     def add(path: str, node: CodeNode) -> None:
         key = (path, node.uid)
-        if key not in seen:
+        if key not in seen and len(targets) < MAX_GOVERNED_NODES:
             seen.add(key)
             targets.append((path, node))
 
-    paths = parse_governs(text)
-    paths += [normalize_location_path(p) for p in BACKTICKED_PATH.findall(text or "")]
+    declared = parse_governs(text)
+    paths = declared or [normalize_location_path(p) for p in BACKTICKED_PATH.findall(text)]
     for value in paths:
         if len(targets) >= MAX_GOVERNED_NODES:
             break
@@ -418,7 +385,10 @@ def _governed_nodes(
             for node in by_file[file_path][:MAX_GOVERNED_NODES_PER_FILE]:
                 add(file_path, node)
 
-    for ident in BACKTICKED_IDENT.findall(text or ""):
+    if declared or targets:
+        return targets
+
+    for ident in BACKTICKED_IDENT.findall(text):
         candidates = node_names.get(ident, [])
         if not candidates and "." in ident:
             # ``app.route`` names a symbol on a module; the last segment is the
@@ -441,7 +411,7 @@ def _governed_nodes(
 
 def _read_decision_text(root: Path, decision: Decision) -> str:
     """Read the document a prose decision came from, when it is a local file."""
-    if not decision.file_path or not decision.file_path.endswith(".md"):
+    if decision.source.value != "adr" or not decision.file_path.endswith(".md"):
         return ""
     path = (root / decision.file_path).resolve()
     try:
@@ -490,6 +460,7 @@ def bind_decisions_to_lines(
     root: Path,
     decisions: list[Decision],
     nodes: list[CodeNode],
+    commit_times: dict[str, datetime] | None = None,
 ) -> list[tuple[str, str, str, int]]:
     """Bind decisions to the code they describe.
 
@@ -502,11 +473,13 @@ def bind_decisions_to_lines(
         Rows for decision_code_links: (decision_uid, node_uid, file_path, line).
     """
     links: list[tuple[str, str, str, int]] = []
-    by_file: dict[str, list[CodeNode]] = {}
-    for node in nodes:
-        by_file.setdefault(node.file_path, []).append(node)
-
-    governed_by_file = {path: _representative_nodes(items) for path, items in by_file.items()}
+    by_file = _by_file(nodes)
+    governed_by_file = {
+        path: sorted(
+            (node for node in items if node.valid_to is None), key=lambda node: node.line_start
+        )
+        for path, items in by_file.items()
+    }
     governed_names: dict[str, list[CodeNode]] = {}
     for items in governed_by_file.values():
         for node in items:
@@ -535,46 +508,28 @@ def bind_decisions_to_lines(
                     links.append((decision.uid, node.uid, path, node.line_start))
             continue
 
-        try:
-            changed = get_changed_lines(root, sha)
-            total = sum(len(v) for v in changed.values())
-            if total > MAX_CHANGED_LINES:
-                # Keep binds only for lines that fall inside known CodeNodes.
-                logger.warning(
-                    "filtered line bind for %s: %s changed lines", sha, total
-                )
-                filtered: dict[str, list[int]] = {}
-                for fpath, lines in changed.items():
-                    hits = [
-                        ln
-                        for ln in lines
-                        if any(n.contains_line(ln) for n in by_file.get(fpath, []))
-                    ]
-                    if hits:
-                        filtered[fpath] = hits[:200]
-                changed = filtered
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("changed lines failed for %s: %s", sha, exc)
-            changed = {}
-
+        at = (commit_times or {}).get(sha, _as_utc(decision.timestamp))
+        changed = get_changed_lines(root, sha)
         if not changed and decision.file_path and decision.line:
-            matches = [
-                n for n in by_file.get(decision.file_path, []) if n.contains_line(decision.line)
-            ]
-            if matches:
-                node = min(matches, key=lambda n: n.line_end - n.line_start)
-                links.append((decision.uid, node.uid, decision.file_path, decision.line))
+            changed = {decision.file_path: [decision.line]}
+        if len(changed) > MAX_BINDING_FILES:
             continue
-
         decision_links: list[tuple[str, str, str, int]] = []
         for file_path, lines in changed.items():
-            candidates = by_file.get(file_path, [])
-            for ln in lines:
-                hit = [n for n in candidates if n.contains_line(ln)]
-                if not hit:
-                    continue
-                node = min(hit, key=lambda n: n.line_end - n.line_start)
-                decision_links.append((decision.uid, node.uid, file_path, ln))
+            candidates = sorted(
+                (n for n in by_file.get(file_path, [])
+                 if _as_utc(n.valid_from) <= at
+                 and (n.valid_to is None or at < _as_utc(n.valid_to))),
+                key=lambda n: (n.line_end - n.line_start, n.uid),
+            )
+            for line in lines:
+                hit = next((n for n in candidates if n.contains_line(line)), None)
+                if hit is not None:
+                    decision_links.append((decision.uid, hit.uid, file_path, line))
+                    if len(decision_links) > MAX_BINDING_LINES:
+                        break
+            if len(decision_links) > MAX_BINDING_LINES:
+                break
         links.extend(cap_links(decision_links))
     return links
 
@@ -606,57 +561,6 @@ def guard_node_collapse(new_count: int, previous_count: int, *, replace: bool) -
         )
 
 
-def _close_superseded_live_versions(nodes: list[CodeNode]) -> int:
-    """Repair a legacy graph that has several live versions of one symbol.
-
-    Older `index` runs could leave two simultaneously-live versions of the same
-    (file_path, name). Keep the newest and close the rest at its `valid_from`.
-
-    Returns:
-        Number of versions that were closed.
-    """
-    groups: dict[tuple[str, str], list[CodeNode]] = {}
-    for node in nodes:
-        if node.valid_to is None:
-            groups.setdefault((node.file_path, node.name), []).append(node)
-    closed = 0
-    for versions in groups.values():
-        if len(versions) < 2:
-            continue
-        versions.sort(key=lambda n: n.valid_from)
-        keeper = versions[-1]
-        for older in versions[:-1]:
-            older.valid_to = keeper.valid_from
-            closed += 1
-    return closed
-
-
-def _load_stored_graph(db_path: Path) -> tuple[list[CodeNode], list[Edge]]:
-    """Load the persisted graph so an incremental run can merge into it."""
-    conn = connect(db_path)
-    try:
-        init_schema(conn)
-        return load_nodes(conn), load_edges(conn)
-    finally:
-        conn.close()
-
-
-def _is_flat_worktree_graph(nodes: list[CodeNode]) -> bool:
-    """True when every stored node comes from a working-tree snapshot, not Git."""
-    return all(node.commit_sha == "WORKTREE" for node in nodes)
-
-
-def _recorded_node_count(root: Path) -> int:
-    """Node versions the last successful index claimed to have written (0 if unknown)."""
-    from codegraph.git.incremental import load_last_state
-
-    value = load_last_state(root).get("node_count")
-    try:
-        return int(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return 0
-
-
 def write_sqlite_graph(
     db_path: Path,
     nodes: list[CodeNode],
@@ -665,68 +569,201 @@ def write_sqlite_graph(
     links: list[tuple[str, str, str, int]] | None = None,
     *,
     replace: bool = True,
+    expected_state: dict | None = None,
+    state: dict | None = None,
+    calls: dict[str, list[CallSite]] | None = None,
+    old_calls: dict[str, list[CallSite]] | None = None,
 ) -> tuple[int, int, int]:
-    """Persist nodes/edges/decisions/links and return counts.
-
-    Args:
-        db_path: SQLite database path.
-        nodes: Node versions to store (full merged set when incremental).
-        edges: Edges to store (full merged set when incremental).
-        decisions: Decisions to store.
-        links: decision_code_links rows.
-        replace: True for a full rebuild (clears the tables first). False for an
-            incremental run, where only the rows being rewritten are deleted.
-
-    Returns:
-        (node_count, edge_count, decision_count) after the write.
-    """
+    """Publish a complete graph in one transaction, writing only changed rows."""
     conn = connect(db_path)
     try:
-        init_schema(conn)
-        if replace:
-            clear_graph(conn)
-        else:
-            replace_graph_rows(conn, [n.uid for n in nodes])
-        node_uids = {n.uid for n in nodes}
-        candidates = [e for e in edges if e.from_uid in node_uids and e.to_uid in node_uids]
-        # Writing must be idempotent: re-reading history after an amend or rebase
-        # re-derives edges that are already stored.
-        unique_keys = dict.fromkeys(
-            (e.from_uid, e.to_uid, e.kind, e.file_path, e.line) for e in candidates
-        )
-        live_edges = [
-            Edge(from_uid=from_uid, to_uid=to_uid, kind=kind, file_path=path, line=line)
-            for from_uid, to_uid, kind, path, line in unique_keys
-        ]
-        if len(live_edges) != len(edges):
-            logger.debug(
-                "Dropped %d duplicate or dangling edge(s)", len(edges) - len(live_edges)
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if expected_state is not None and get_index_state(conn) != expected_state:
+                raise GraphShrinkError("the index changed during this run; retry indexing")
+            if replace:
+                clear_graph(conn, commit=False)
+            stored_nodes = {} if replace else {n.uid: n for n in load_nodes(conn)}
+            stored_decisions = {} if replace else {d.uid: d for d in query_all_decisions(conn)}
+            active_uids = {n.uid for n in nodes}
+            stored_edges = {} if replace else {
+                (*_edge_key(edge), edge.valid_from): edge for edge in load_edges(conn)
+            }
+            insert_nodes(conn, [
+                node for node in nodes
+                if node.model_dump(exclude={"signature"}) != (
+                    stored_nodes[node.uid].model_dump(exclude={"signature"})
+                    if node.uid in stored_nodes else {}
+                )
+            ], commit=False)
+            new_edges = []
+            for edge in edges:
+                if edge.from_uid not in active_uids or edge.to_uid not in active_uids:
+                    continue
+                key = (*_edge_key(edge), edge.valid_from)
+                old = stored_edges.get(key)
+                if old is None:
+                    new_edges.append(edge)
+                elif old.valid_to != edge.valid_to:
+                    conn.execute(
+                        "UPDATE edges SET valid_to = ? "
+                        "WHERE from_uid = ? AND to_uid = ? AND kind = ? AND valid_from IS ?",
+                        (edge.valid_to.isoformat() if edge.valid_to else None,
+                         *key[:3], edge.valid_from.isoformat() if edge.valid_from else None),
+                    )
+            insert_edges(conn, new_edges, commit=False)
+            decision_uids = {d.uid for d in decisions}
+            conn.executemany(
+                "DELETE FROM decisions WHERE uid = ?",
+                ((uid,) for uid in stored_decisions.keys() - decision_uids),
             )
-        insert_nodes(conn, nodes)
-        insert_edges(conn, live_edges)
-        insert_decisions(conn, decisions)
-        insert_decision_links(conn, links or [])
-        return count_nodes(conn), count_edges(conn), count_decisions(conn)
+            insert_decisions(conn, [
+                d for d in decisions if d != stored_decisions.get(d.uid)
+            ], commit=False)
+            previous = {
+                (uid, path, line): node for uid, node, path, line in conn.execute(
+                    "SELECT decision_uid, node_uid, file_path, line FROM decision_code_links"
+                )
+            }
+            desired = {
+                (uid, path, line): node for uid, node, path, line in reversed(links or [])
+            }
+            removed = [
+                key for key, node in previous.items() if desired.get(key) != node
+            ]
+            conn.executemany(
+                "DELETE FROM decision_code_links WHERE decision_uid = ? AND file_path = ? "
+                "AND line = ?", removed,
+            )
+            insert_decision_links(conn, [
+                (uid, node, path, line) for (uid, path, line), node in desired.items()
+                if previous.get((uid, path, line)) != node
+            ], commit=False)
+            if calls is not None:
+                old_calls = old_calls or {}
+                for path in calls.keys() | old_calls.keys():
+                    if calls.get(path) == old_calls.get(path):
+                        continue
+                    conn.execute("DELETE FROM call_sites WHERE file_path = ?", (path,))
+                    conn.executemany(
+                        "INSERT INTO call_sites VALUES (?, ?, ?, ?)", calls.get(path, [])
+                    )
+            stats = count_nodes(conn), count_edges(conn), count_decisions(conn)
+            if state is not None:
+                set_index_state(conn, {
+                    **state, "nodes": stats[0], "edges": stats[1], "decisions": stats[2],
+                    "generation": uuid.uuid4().hex,
+                })
+        return stats
     finally:
         conn.close()
 
 
-def run_index_progress(steps: list[str], progress_console: Console | None = None) -> None:
-    """Show multi-stage index progress bar."""
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-        TimeElapsedColumn(),
-        console=progress_console or console,
-    ) as progress:
-        overall = progress.add_task("Indexing", total=len(steps))
-        for step in steps:
-            task = progress.add_task(step, total=6)
-            for _ in range(6):
-                progress.update(task, advance=1)
-            progress.update(overall, advance=1)
+def _build_index(
+    root: Path,
+    db_path: Path,
+    depth: int,
+    jobs: int,
+    full: bool,
+    use_llm: bool,
+    llm_model: str,
+    progress: Progress,
+) -> tuple[int, tuple[int, int, int]]:
+    task = progress.add_task("Read Git history", total=None)
+    try:
+        history = GitHistory(root)
+        head = history.head_sha()
+    except ValueError:
+        history, head = None, ""
+
+    options = {"format": INDEX_FORMAT, "depth": depth, "llm": llm_model if use_llm else ""}
+    state: dict = {}
+    nodes: list[CodeNode] = []
+    edges: list[Edge] = []
+    old_calls: dict[str, list[CallSite]] = {}
+    old_decisions: list[Decision] = []
+    old_links: list[tuple[str, str, str, int]] = []
+    incremental = False
+    if db_path.is_file():
+        conn = connect(db_path)
+        try:
+            conn.execute("BEGIN")
+            state = get_index_state(conn)
+            current_counts = count_nodes(conn), count_edges(conn), count_decisions(conn)
+            incremental = (
+                not full and bool(head and state.get("head")) and history is not None
+                and all(state.get(key) == value for key, value in options.items())
+                and current_counts == tuple(
+                    state.get(k) for k in ("nodes", "edges", "decisions")
+                )
+                and (head == state["head"] or history.first_parent_contains(head, state["head"]))
+            )
+            if incremental:
+                nodes = load_nodes(conn)
+                edges = load_edges(conn)
+                for caller, callee, line, path in conn.execute("SELECT * FROM call_sites"):
+                    old_calls.setdefault(path, []).append((caller, callee, line, path))
+                old_decisions = [
+                    d for d in query_all_decisions(conn) if _commit_sha_from_ref(d.source_ref)
+                ]
+                old_links = conn.execute(
+                    "SELECT l.decision_uid, l.node_uid, l.file_path, l.line "
+                    "FROM decision_code_links l JOIN decisions d ON l.decision_uid = d.uid "
+                    "WHERE d.source_ref LIKE 'commit %'"
+                ).fetchall()
+        finally:
+            conn.close()
+
+    pending = []
+    if history is not None and head:
+        pending = list(reversed(history.first_parent_commits(
+            head, depth=None if incremental else depth,
+            after=state["head"] if incremental else None,
+        )))
+    progress.update(task, completed=1, total=1)
+    task = progress.add_task("Parse snapshots", total=len(pending) or 1)
+    previous_count = len(nodes)
+    effective_time = datetime.fromisoformat(state["time"]) if incremental else None
+    commit_times = {}
+    calls = old_calls.copy()
+    if history is not None and head:
+        live = {(n.file_path, n.identity): [n] for n in nodes if n.valid_to is None}
+        live_edges = {_edge_key(e): e for e in edges if e.valid_to is None}
+        for index, commit in enumerate(pending):
+            effective_time = (
+                max(commit.timestamp, effective_time + timedelta(microseconds=1))
+                if effective_time is not None else commit.timestamp
+            )
+            commit_times[commit.sha] = effective_time
+            paths = commit.changed_files
+            if index == 0 and not incremental:
+                paths = history.list_files_at_commit(commit.sha)
+            snapshot = replace_commit(commit, timestamp=effective_time, changed_files=paths)
+            ingest_commit(history, snapshot, live, nodes, edges, calls, live_edges)
+            progress.advance(task)
+    else:
+        _ingest_working_tree(root, nodes, edges, jobs=jobs)
+    progress.update(task, completed=len(pending) or 1)
+
+    task = progress.add_task("Extract and bind decisions", total=None)
+    fresh = load_decisions(
+        root, depth, use_llm=use_llm, llm_model=llm_model,
+        progress_console=progress.console, commits=reversed(pending),
+    )
+    decisions = old_decisions + fresh
+    links = old_links + bind_decisions_to_lines(root, fresh, nodes, commit_times)
+    progress.update(task, completed=1, total=1)
+    guard_node_collapse(len(nodes), previous_count, replace=not incremental)
+    task = progress.add_task("Save graph", total=None)
+    stats = write_sqlite_graph(
+        db_path, nodes, edges, decisions, links, replace=not incremental, expected_state=state,
+        state={
+            **options, "head": head, "time": effective_time.isoformat() if effective_time else "",
+        },
+        calls=calls, old_calls=old_calls,
+    )
+    progress.update(task, completed=1, total=1)
+    return len(pending), stats
 
 
 def index_command(
@@ -740,6 +777,7 @@ def index_command(
         "--depth",
         help=help_text("How many recent commits to walk (default 100)", "回溯提交数（默认 100）"),
         metavar="N",
+        min=1,
     ),
     use_llm: bool = typer.Option(
         False,
@@ -786,118 +824,26 @@ def index_command(
         raise typer.Exit(code=2) from exc
 
     root = target if target.is_dir() else target.parent
-    # With --json the only thing on stdout must be the JSON document, so all
-    # human-facing output goes to stderr.
+    try:
+        root = GitHistory(root).root.resolve()
+    except ValueError:
+        pass
     stream_console = Console(stderr=True) if as_json else console
-    stream_console.print(
-        f"[bold cyan]Indexing[/] {target} ... [dim]depth={depth}[/]"
-    )
-    run_index_progress(INDEX_STEPS, progress_console=stream_console)
-
-    all_nodes: list[CodeNode] = []
-    all_edges: list[Edge] = []
-    live: dict[tuple[str, str], list[CodeNode]] = {}
-    text_cache: dict[tuple[str, str], str] = {}
-    commit_count = 0
-
-    try:
-        history = GitHistory(root)
-    except ValueError as exc:
-        stream_console.print(f"[yellow]warn[/] {exc}; parsing working tree only")
-        history = None
-
+    stream_console.print(f"[bold cyan]Indexing[/] {root} ... [dim]depth={depth}[/]")
     db_path = db_path_for_root(root)
-    replace = full
-    previous_nodes = 0
-    previous_edges = 0
-    if not full and db_path.exists():
-        stored_nodes, stored_edges = _load_stored_graph(db_path)
-        recorded = _recorded_node_count(root)
-        if stored_nodes and history is not None and (
-            _is_flat_worktree_graph(stored_nodes) or 0 < len(stored_nodes) < recorded
-        ):
-            stream_console.print(
-                "[yellow]warn[/] stored graph is incomplete "
-                f"({len(stored_nodes)} of {recorded or '?'} recorded node versions); "
-                "rebuilding from scratch"
-            )
-            replace = True
-        elif stored_nodes:
-            replace = False
-            previous_nodes = len(stored_nodes)
-            previous_edges = len(stored_edges)
-            repaired = _close_superseded_live_versions(stored_nodes)
-            if repaired:
-                stream_console.print(
-                    f"[yellow]warn[/] repaired {repaired} duplicate live node version(s)"
-                )
-            all_nodes.extend(stored_nodes)
-            all_edges.extend(stored_edges)
-            for node in stored_nodes:
-                if node.valid_to is None:
-                    live.setdefault((node.file_path, node.name), []).append(node)
-            stream_console.print(
-                f"[dim]incremental[/] keeping {previous_nodes} stored node version(s), "
-                f"{previous_edges} edge(s)"
-            )
-
-    head_sha = ""
-    if history is not None:
-        from codegraph.git.incremental import commits_after
-
-        if full or replace:
-            commits = list(history.iter_commits(depth=depth))
-            pending = list(reversed(commits))
-        else:
-            pending = commits_after(root, history, depth=depth)
-        for commit in pending:
-            try:
-                ingest_commit(history, commit, live, all_nodes, all_edges, text_cache)
-                commit_count += 1
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Skip commit %s: %s", commit.sha, exc)
-        try:
-            head = next(history.iter_commits(depth=1), None)
-            if head is not None:
-                head_sha = head.sha
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Cannot read HEAD: %s", exc)
-
-    if not all_nodes:
-        _ingest_working_tree(root, all_nodes, all_edges, jobs=jobs)
-
-    if use_llm:
-        stream_console.print(
-            f"[yellow]warn[/] --use-llm enabled (model={llm_model}); "
-            "falls back to rules if Ollama is down"
-        )
-    decisions = load_decisions(
-        root, depth, use_llm=use_llm, llm_model=llm_model,
-        progress_console=stream_console,
-    )
-
     try:
-        guard_node_collapse(len(all_nodes), previous_nodes, replace=replace)
-    except GraphShrinkError as exc:
+        with Progress(
+            SpinnerColumn(), TextColumn("{task.description}"), BarColumn(),
+            TextColumn("{task.completed}/{task.total}"), TimeElapsedColumn(),
+            console=stream_console,
+        ) as progress:
+            commit_count, (node_count, edge_count, decision_count) = _build_index(
+                root, db_path, depth, jobs, full, use_llm, llm_model, progress
+            )
+    except (GraphShrinkError, sqlite3.Error) as exc:
         stream_console.print(f"[bold red]Refusing to write[/] {exc}")
-        stream_console.print(
-            "[dim]Existing graph left untouched. Re-run with --full to rebuild "
-            "from scratch.[/]"
-        )
+        stream_console.print("[dim]Existing graph left untouched.[/]")
         raise typer.Exit(code=4) from exc
-    links = bind_decisions_to_lines(root, decisions, all_nodes)
-    node_count, edge_count, decision_count = write_sqlite_graph(
-        db_path, all_nodes, all_edges, decisions, links, replace=replace
-    )
-
-    if head_sha:
-        # Record the persisted size so a truncated graph is detected next run.
-        from codegraph.git.incremental import save_last_head
-
-        try:
-            save_last_head(root, head_sha, node_count=node_count)
-        except OSError as exc:  # noqa: BLE001
-            logger.warning("Cannot save incremental state: %s", exc)
 
     if as_json:
         import json as jsonlib

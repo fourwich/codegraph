@@ -13,6 +13,12 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+      - name: Build and smoke-test the image
+        run: |
+          docker build --tag codegraph-smoke .
+          docker run --detach --name codegraph-smoke -p 127.0.0.1:8080:8080 codegraph-smoke
+          trap 'docker rm -f codegraph-smoke' EXIT
+          curl --retry 8 --retry-all-errors --retry-delay 1 --fail http://127.0.0.1:8080/api/health
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io

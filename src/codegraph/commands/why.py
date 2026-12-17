@@ -6,6 +6,8 @@ import os
 import re
 import sqlite3
 import sys
+from contextlib import closing
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,8 +37,8 @@ from codegraph.storage import (
     query_decisions_for_file,
     query_decisions_for_file_links,
     query_decisions_for_line,
-    query_decisions_for_line_links,
-    query_decisions_for_node_lines,
+    scoped_decisions,
+    symbol_decisions,
 )
 from codegraph.translate import MACHINE_MARK, Translator
 
@@ -51,91 +53,91 @@ class LocationError(ValueError):
     """User-supplied file:line is invalid."""
 
 
-def normalize_user_path(raw: str) -> str:
-    """Normalize a user path, turning an absolute path inside the repo into a relative one.
+def _resolve_db(root: Path | None = None, file_path: str = "") -> Path:
+    """Resolve a query to one database before converting paths."""
+    path = Path(file_path)
+    if root is not None:
+        return find_db(root) or db_path_for_root(root)
+    if file_path and path.is_absolute():
+        found = find_db(path.parent)
+        if found is not None:
+            return found
+        cwd = Path.cwd()
+        return db_path_for_root(cwd if path.resolve().is_relative_to(cwd) else path.parent)
+    if file_path:
+        found = find_db((Path.cwd() / path).parent)
+        if found is not None:
+            return found
+    return find_db() or db_path_for_root(Path.cwd())
 
-    Editors such as the VS Code extension hand over `doc.uri.fsPath`, which is
-    absolute; stored paths are repo-relative.
 
-    The base has to be the repository root, not the current directory: after
-    `find_db` locates a database above cwd, the caller may be anywhere, and an
-    absolute path that is not under cwd would otherwise stay absolute
-    (`D:/repo/src/a.py`), which never matches the stored `src/a.py`.
-    """
+def normalize_user_path(raw: str, root: Path | None = None) -> str:
     path = Path(raw)
-    if not path.is_absolute():
-        return normalize_location_path(raw)
-
-    resolved = path.resolve()
-    bases: list[Path] = []
-    # The most reliable base is the database that owns the file being asked
-    # about, found by walking up from the file itself. Falling back to cwd covers
-    # the editor case, where the extension passes an absolute path inside the
-    # workspace the user opened.
-    file_db = find_db(resolved.parent)
-    if file_db is not None:
-        bases.append(file_db.parent.parent)  # <repo>/.codegraph/graph.db -> <repo>
-    cwd_db = find_db()
-    if cwd_db is not None:
-        bases.append(cwd_db.parent.parent)
-    bases.append(Path.cwd())
-    for base in bases:
+    if path.is_absolute():
+        base = root or _resolve_db(file_path=raw).parent.parent
         try:
-            return resolved.relative_to(base.resolve()).as_posix()
+            return path.resolve().relative_to(base.resolve()).as_posix()
+        except ValueError as exc:
+            raise LocationError(f"Path is outside the indexed repository: {raw}") from exc
+    if root is not None and (Path.cwd() / path).is_file():
+        try:
+            return (Path.cwd() / path).resolve().relative_to(root.resolve()).as_posix()
         except ValueError:
-            continue
+            pass
     return normalize_location_path(raw)
 
 
-def parse_location(raw: str, root: Path | None = None) -> tuple[str, int]:
-    """Parse `file:line`, or resolve a bare symbol name to its first definition.
+class AmbiguousSymbol(LocationError):
+    def __init__(self, name: str, candidates: list[CodeNode]) -> None:
+        self.candidates = [f"{n.file_path}:{n.line_start}" for n in candidates]
+        values = ", ".join(dict.fromkeys(self.candidates))
+        super().__init__(f"'{name}' has multiple definitions. Query a path:line: {values}")
 
-    `path:line` remains the precise form. A caller that knows only the symbol — which
-    is the common case when reading unfamiliar code, or when an agent is told "explain
-    `insert_nodes`" — gets the innermost live definition instead of an error. Several
-    symbols can share a name; the first candidate is used and its location is echoed,
-    so the caller can see which one was chosen.
 
-    Args:
-        raw: Either `path:line`, or an exact symbol name.
-        root: Repository root for a symbol lookup; defaults to the current directory.
-
-    Returns:
-        A repo-relative path and a 1-based line inside the matching symbol.
-
-    Raises:
-        LocationError: when the value is empty, malformed, or names nothing indexed.
-    """
+def _resolve_location(
+    raw: str, root: Path | None = None
+) -> tuple[Path, str, int, CodeNode | None]:
     value = raw.strip()
     if not value:
         raise LocationError("Location cannot be empty. Use the form src/main.py:42")
-
     match = LOCATION_RE.match(value)
-    if not match:
-        resolved = _resolve_symbol(value, root)
-        if resolved is not None:
-            return resolved
-        hint = _near_miss_hint(value)
-        raise LocationError(
-            f"Cannot parse location '{raw}'. Expected path:line (src/main.py:42) "
-            "or an indexed symbol name."
-            + (f" Did you mean: {hint}?" if hint else "")
-            + " Run `codegraph index .` first if the repository has no graph yet."
-        )
+    if match:
+        line = int(match.group("line"))
+        if line < 1:
+            raise LocationError(f"Line number must be >= 1, got: {line}")
+        raw_path = match.group("file")
+        db = _resolve_db(root, raw_path)
+        path = normalize_user_path(raw_path, db.parent.parent if not root else None)
+        if root and Path(raw_path).is_absolute():
+            path = normalize_user_path(raw_path, db.parent.parent)
+        return db, path, line, None
 
-    line_no = int(match.group("line"))
-    if line_no < 1:
-        raise LocationError(f"Line number must be >= 1, got: {line_no}")
+    db = _resolve_db(root)
+    if db.is_file():
+        with closing(connect(db)) as conn:
+            nodes = find_nodes_by_name(conn, value)
+        if len(nodes) > 1:
+            raise AmbiguousSymbol(value, nodes)
+        if nodes:
+            node = nodes[0]
+            return db, node.file_path, node.line_start, node
 
-    raw_file = match.group("file")
-    # Remember the database that owns the *original* path before it becomes a
-    # repo-relative string: `normalize_user_path` strips the absolute prefix, and
-    # after that there is no way to tell which repository the user meant.
-    _remember_db_for(raw_file)
-    return normalize_user_path(raw_file), line_no
+    hint = _near_miss_hint(value, root=root)
+    raise LocationError(
+        f"Cannot parse location '{raw}'. Expected path:line (src/main.py:42) "
+        "or an indexed symbol name."
+        + (f" Did you mean: {hint}?" if hint else "")
+        + " Run `codegraph index .` first if the repository has no graph yet."
+    )
 
 
-def _near_miss_hint(name: str, limit: int = 3) -> str:
+def parse_location(raw: str, root: Path | None = None) -> tuple[str, int]:
+    """Resolve a path or a unique symbol to a repo-relative location."""
+    _, file_path, line, _ = _resolve_location(raw, root)
+    return file_path, line
+
+
+def _near_miss_hint(name: str, limit: int = 3, *, root: Path | None = None) -> str:
     """Return up to `limit` indexed symbol names close to `name`, or an empty string.
 
     A substring match in either direction covers both mistakes that matter: a
@@ -143,7 +145,7 @@ def _near_miss_hint(name: str, limit: int = 3) -> str:
     (`storage.insert_nodes`). Case-insensitive, because the caller typed it from
     memory rather than from a listing.
     """
-    db_path = _resolve_db(Path.cwd(), name)
+    db_path = _resolve_db(root)
     if not db_path.is_file():
         return ""
     needle = name.rsplit(".", 1)[-1].strip().lower()
@@ -174,35 +176,6 @@ def _near_miss_hint(name: str, limit: int = 3) -> str:
     finally:
         conn.close()
     return ", ".join(row[0] for row in rows if row[0])
-
-
-def _resolve_symbol(name: str, root: Path | None = None) -> tuple[str, int] | None:
-    """Turn an exact symbol name into (path, first line), or None when unknown."""
-    # Same resolution as a `path:line` query, so the two forms find the same database
-    # no matter which directory the caller is in.
-    db_path = _resolve_db(root or Path.cwd(), name)
-    if not db_path.is_file():
-        return None
-    try:
-        conn = connect(db_path)
-    except sqlite3.Error:
-        return None
-    try:
-        nodes = find_nodes_by_name(conn, name, limit=1)
-    finally:
-        conn.close()
-    if not nodes:
-        return None
-
-    # A `path:line` query records the owning database before relativising the path; the
-    # symbol branch must do the same, or the later decision lookup reads a different
-    # database and reports no record for a line that has one.
-    global _QUERY_DB
-    _QUERY_DB = db_path
-
-    node = nodes[0]
-    return node.file_path, node.line_start
-
 
 
 def _level_key(level: str) -> str:
@@ -260,125 +233,82 @@ def format_confidence(confidence: float) -> str:
     return f"{stars}  {percent}%"
 
 
-# Database resolved from the location the user actually typed, set by
-# `_remember_db_for` during argument parsing. `None` means "fall back to cwd".
-_QUERY_DB: Path | None = None
+@dataclass
+class WhyResult:
+    node: CodeNode | None = None
+    decisions: list[Decision] = field(default_factory=list)
+    related: list[Decision] = field(default_factory=list)
+    binding: str = "none"
+    indexed: bool = False
+    hidden: int = 0
+
+    def payload(self, path: str, line: int) -> dict:
+        return {
+            "file": path,
+            "line": line,
+            "node": node_to_dict(self.node) if self.node else None,
+            "decisions": [decision_to_dict(d) for d in self.decisions[:10]],
+            "binding": self.binding,
+            "related": [decision_to_dict(d) for d in self.related],
+        }
 
 
-def _remember_db_for(raw_path: str) -> None:
-    """Record which graph database owns `raw_path`, before it is relativised.
-
-    Needed because a user may run `codegraph index some/repo` and then query an
-    absolute path inside it from an unrelated directory; the database lives in
-    `some/repo`, not in cwd.
-    """
-    global _QUERY_DB
-    _QUERY_DB = None
-    candidate = Path(raw_path)
-    if not candidate.is_absolute():
-        return
-    found = find_db(candidate.parent)
-    if found is not None:
-        _QUERY_DB = found
-
-
-def _resolve_db(root: Path | None = None, file_path: str = "") -> Path:
-    """Locate the graph database for a query.
-
-    Priority order matters for the case that actually breaks: a user runs
-    `codegraph index some/repo` from elsewhere, then asks about a file inside
-    that repo. `index` wrote the database into `some/repo`, so looking only at the
-    current directory reports "no record" for everything.
-
-    1. the database resolved from the location the user typed;
-    2. walk up from the file being asked about — the most reliable clue;
-    3. walk up from cwd;
-    4. fall back to `<cwd>/.codegraph/graph.db`, which is where `index` writes
-       when given no path.
-    """
-    if _QUERY_DB is not None and _QUERY_DB.is_file():
-        return _QUERY_DB
-
-    if file_path:
-        candidate = Path(file_path)
-        if not candidate.is_absolute():
-            candidate = (root or Path.cwd()) / candidate
-        found = find_db(candidate.parent if candidate.suffix else candidate)
-        if found is not None:
-            return found
-
-    base = root or Path.cwd()
-    found = find_db(base)
-    return found if found is not None else db_path_for_root(base)
-
-
-def load_code_node_sqlite(file_path: str, line: int, root: Path | None = None) -> CodeNode | None:
-    """Load covering CodeNode from SQLite if an index exists."""
-    db_path = _resolve_db(root, file_path)
-    if not db_path.exists():
-        return None
-    try:
-        conn = connect(db_path)
-    except sqlite3.Error as exc:
-        console.print(f"[yellow]warn[/] Cannot open graph database {db_path}: {exc}")
-        return None
-    try:
-        return find_node_at_line(conn, file_path, line)
-    finally:
-        conn.close()
-
-
-def load_decisions_sqlite(
-    file_path: str,
+def query_why(
+    db: Path,
+    path: str,
     line: int,
-    root: Path | None = None,
-    commit_sha: str = "",
-) -> tuple[list[Decision], str]:
-    """Load decisions with line → file → commit → directory fallback.
+    *,
+    at: datetime | None = None,
+    node: CodeNode | None = None,
+    include_events: bool = False,
+    include_dependency: bool = False,
+) -> WhyResult:
+    """Query a single index consistently across the CLI and API."""
+    if not db.is_file():
+        return WhyResult()
+    with closing(connect(db)) as conn:
+        conn.execute("BEGIN")
+        if not conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM nodes) OR EXISTS(SELECT 1 FROM decisions) "
+            "OR EXISTS(SELECT 1 FROM index_state)"
+        ).fetchone()[0]:
+            return WhyResult()
+        instant = at or datetime.now(timezone.utc)
 
-    Returns:
-        (decisions, level) where level is "line", "file", "commit", or "dir".
-    """
-    db_path = _resolve_db(root, file_path)
-    rows: list[Decision] = []
-    level = "line"
-    if db_path.exists():
-        try:
-            conn = connect(db_path)
-        except sqlite3.Error as exc:
-            console.print(f"[yellow]warn[/] Cannot open graph database {db_path}: {exc}")
-            return [], "none"
-        try:
-            # A line-level record is any record linked to the symbol that covers
-            # this line. Querying the node range first stops an unrelated
-            # exact-line commit record from shadowing it.
-            covering = find_node_at_line(conn, file_path, line)
-            if covering is not None:
-                rows = query_decisions_for_node_lines(
-                    conn, file_path, covering.line_start, covering.line_end
-                )
-                if rows:
-                    level = "line"
-            if not rows:
-                rows = query_decisions_for_line_links(conn, file_path, line)
-                if rows:
-                    level = "line"
-            if not rows:
-                rows = query_decisions_for_line(conn, file_path, line)
-            if not rows:
-                rows = query_decisions_for_file(conn, file_path)
-                level = "file"
-            if not rows and commit_sha:
-                rows = query_decisions_for_commit(conn, commit_sha)
-                level = "commit"
-            if not rows:
-                rows = query_decisions_for_dir(conn, file_path, limit=5)
-                level = "dir"
-        finally:
-            conn.close()
-    if rows:
-        return rows, level
-    return [], "none"
+        def visible(rows: list[Decision]) -> list[Decision]:
+            return select_decisions(
+                [
+                    d for d in rows
+                    if (d.timestamp if d.timestamp.tzinfo else
+                        d.timestamp.replace(tzinfo=timezone.utc)) <= instant
+                ],
+                include_events=include_events, include_dependency=include_dependency,
+            )
+
+        node = node or find_node_at_line(conn, path, line, instant)
+        direct = symbol_decisions(conn, node, instant) if node else []
+        direct.extend(
+            d for d in query_decisions_for_line(conn, path, line)
+            if not d.source_ref.startswith("commit ")
+        )
+        unique = list({d.uid: d for d in direct}.values())
+        decisions = visible(unique)
+        if decisions:
+            return WhyResult(node=node, decisions=decisions, binding="line", indexed=True)
+
+        file_context = query_decisions_for_file_links(conn, path)
+        file_context.extend(query_decisions_for_file(conn, path))
+        groups = [
+            ("file", file_context),
+            ("commit", query_decisions_for_commit(conn, node.commit_sha) if node else []),
+            ("dir", query_decisions_for_dir(conn, path, limit=20)),
+        ]
+        for binding, records in groups:
+            related = visible(list({d.uid: d for d in records}.values()))
+            if related:
+                return WhyResult(node=node, related=related[:5], binding=binding,
+                                 indexed=True, hidden=len(unique))
+        return WhyResult(node=node, indexed=True, hidden=len(unique))
 
 
 def _parse_ts(value: object) -> datetime:
@@ -389,20 +319,6 @@ def _parse_ts(value: object) -> datetime:
         except ValueError:
             pass
     return datetime.now(timezone.utc)
-
-
-def _load_all_decisions() -> list[Decision]:
-    """Load every decision from the local graph database, if it exists."""
-    from codegraph.storage import query_all_decisions
-
-    db_path = db_path_for_root(Path.cwd())
-    if not db_path.exists():
-        return []
-    conn = connect(db_path)
-    try:
-        return query_all_decisions(conn)
-    finally:
-        conn.close()
 
 
 def render_code_node_header(node: CodeNode) -> None:
@@ -436,31 +352,6 @@ def decision_title(decision: Decision, index: int = 1) -> str:
     return f"Decision #{index}" + (f" · {ref}" if ref else "")
 
 
-
-def _has_index(root: Path, file_path: str) -> bool:
-    """True when a graph database exists for this repository and holds any row.
-
-    An empty or absent database means the setup step was skipped, which is a different
-    answer from "this line has no record". Counting rows rather than checking file
-    existence also catches an `index` run that found nothing to parse.
-    """
-    db_path = find_db(root) or find_db()
-    if db_path is None or not Path(db_path).is_file():
-        return False
-    try:
-        conn = connect(Path(db_path))
-    except sqlite3.Error:
-        return False
-    try:
-        nodes = conn.execute("SELECT COUNT(*) FROM nodes").fetchone()
-        decisions = conn.execute("SELECT COUNT(*) FROM decisions").fetchone()
-    except sqlite3.Error:
-        return False
-    finally:
-        conn.close()
-    # Either table having rows means `index` (or a seeded fixture) ran. Only both being
-    # empty means the setup step was skipped.
-    return bool((nodes and nodes[0]) or (decisions and decisions[0]))
 
 def _append_translation(body: Text, original: str) -> None:
     """Append a machine translation beneath `original`, or nothing.
@@ -579,7 +470,7 @@ def render_not_found(
     location = f"{file_path}:{line}" if line is not None else file_path
     console.print(f"[bold yellow]{t('empty.no_decision')}[/]")
     if related:
-        console.print("[dim]No record is tied to this line, but this file is governed by:[/]")
+        console.print("[dim]Related context for this location:[/]")
         for item in related:
             text = item.content if len(item.content) <= 74 else item.content[:71] + "..."
             console.print(f"  [cyan]{text}[/]")
@@ -598,24 +489,28 @@ def render_not_found(
     console.print("[dim]  codegraph decisions --file <path> --timeline[/]")
 
 
-def _file_governed_decisions(
-    file_path: str, include_events: bool, include_dependency: bool
-) -> list[Decision]:
-    """Decisions bound to this file by a link, for an otherwise empty result."""
-    db_path = db_path_for_root(Path.cwd())
-    if not db_path.exists():
-        return []
-    try:
-        conn = connect(db_path)
-        try:
-            rows = query_decisions_for_file_links(conn, file_path)
-        finally:
-            conn.close()
-    except Exception:  # noqa: BLE001
-        return []
-    return select_decisions(
-        rows, include_events=include_events, include_dependency=include_dependency
-    )[:2]
+def _describe_evidence(result: WhyResult) -> list[dict]:
+    evidence = []
+    for decision in result.decisions[:10] or result.related:
+        if result.binding != "line":
+            kind = f"{result.binding}_context"
+        elif decision.source_ref.startswith("commit "):
+            kind = "commit_diff"
+        elif decision.source.value == "adr":
+            kind = "adr_reference"
+        elif decision.source.value == "comment":
+            kind = "document_reference"
+        else:
+            kind = "recorded_location"
+        evidence.append({
+            "decision_uid": decision.uid,
+            "kind": kind,
+            "source_ref": decision.source_ref,
+            "source_path": decision.file_path,
+            "source_line": decision.line,
+            "node_uid": result.node.uid if result.binding == "line" and result.node else None,
+        })
+    return evidence
 
 
 def why_command(
@@ -638,6 +533,7 @@ def why_command(
             "包含事件记录（纯历史：提交标题、变更日志行）",
         ),
     ),
+    explain: bool = typer.Option(False, "--explain", help="Show the evidence used to match"),
     root: str = typer.Option(
         "",
         "--root",
@@ -656,117 +552,48 @@ def why_command(
     import json as jsonlib
 
     try:
-        file_path, line = parse_location(location, root=Path(root).resolve() if root else None)
-    except LocationError as exc:
+        db, file_path, line, node = _resolve_location(
+            location, Path(root).resolve() if root else None
+        )
+        result = query_why(
+            db, file_path, line, node=node, include_events=include_events,
+            include_dependency=include_dependency,
+        )
+    except (LocationError, sqlite3.Error) as exc:
         if as_json:
-            typer.echo(jsonlib.dumps({"error": str(exc)}))
+            payload: dict = {"error": str(exc)}
+            if isinstance(exc, AmbiguousSymbol):
+                payload["candidates"] = exc.candidates
+            typer.echo(jsonlib.dumps(payload))
         else:
-            console.print(f"[bold red]Invalid argument[/] {exc}")
+            console.print(Text(f"Invalid argument: {exc}"))
         raise typer.Exit(code=2) from exc
 
-    if not _has_index(Path.cwd(), file_path):
-        message = t("empty.no_index")
-        if as_json:
-            typer.echo(
-                jsonlib.dumps(
-                    {
-                        "file": file_path,
-                        "line": line,
-                        "node": None,
-                        "decisions": [],
-                        "binding": "none",
-                        "related": [],
-                        "error": message,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
-        else:
-            console.print(f"[bold yellow]{message}[/]")
-            console.print(
-                f"[dim]  codegraph index . --depth 50   # "
-                f"{t('empty.no_index_hint')}[/]"
-            )
-        raise typer.Exit(code=1)
-
-    node = load_code_node_sqlite(file_path, line)
-    raw_decisions, level = load_decisions_sqlite(
-        file_path, line, commit_sha=node.commit_sha if node else ""
-    )
-    decisions = select_decisions(
-        raw_decisions,
-        include_events=include_events,
-        include_dependency=include_dependency,
-    )
-    hidden_records = max(len(raw_decisions) - len(decisions), 0)
-    governed = [] if decisions else _file_governed_decisions(
-        file_path, include_events, include_dependency
-    )
-
+    evidence = _describe_evidence(result) if explain else []
     if as_json:
-        payload = {
-            "file": file_path,
-            "line": line,
-            "node": _node_payload(node),
-            "decisions": [_decision_payload(d) for d in decisions[:10]],
-            "binding": level,
-            "related": [_decision_payload(d) for d in governed],
-        }
+        payload = result.payload(file_path, line)
+        if not result.indexed:
+            payload["error"] = t("empty.no_index")
+        if explain:
+            payload["evidence"] = evidence
+            payload["root"] = str(db.parent.parent)
         typer.echo(jsonlib.dumps(payload, ensure_ascii=False, indent=2))
-        if not decisions:
-            raise typer.Exit(code=1)
-        return
-
-    if node is not None and level != "line":
-        try:
-            db_path = db_path_for_root(Path.cwd())
-            if db_path.exists():
-                conn = connect(db_path)
-                try:
-                    near = query_decisions_for_node_lines(
-                        conn, file_path, node.line_start, node.line_end
-                    )
-                finally:
-                    conn.close()
-            else:
-                near = []
-        except Exception:  # noqa: BLE001
-            near = []
-        if near:
-            near_visible = select_decisions(
-                near,
-                include_events=include_events,
-                include_dependency=include_dependency,
-            )
-            hidden_records += len(near) - len(near_visible)
-            if near_visible:
-                decisions = near_visible
-                level = "line"
-
-    if node is not None:
-        render_code_node_header(node)
+    elif not result.indexed:
+        console.print(f"[bold yellow]{t('empty.no_index')}[/]")
+        console.print(f"[dim]  codegraph index . --depth 50   # {t('empty.no_index_hint')}[/]")
     else:
-        console.print(
-            "[dim]No active code node covers this line "
-            "(the symbol may have moved or been removed).[/]"
-        )
-
-    if not decisions:
-        render_not_found(file_path, line, hidden_records=hidden_records, related=governed)
+        if result.node is not None:
+            render_code_node_header(result.node)
+        if result.decisions:
+            render_decision_card(file_path, line, result.decisions)
+        else:
+            render_not_found(file_path, line, hidden_records=result.hidden, related=result.related)
+            if result.related:
+                console.print(f"[dim]Context scope: {result.binding}[/]")
+        for item in evidence:
+            console.print(Text(f"{item['kind']} · {item['source_ref']} · {item['source_path']}"))
+    if not result.decisions:
         raise typer.Exit(code=1)
-
-    render_decision_card(file_path, line, decisions, level=level)
-
-
-def _node_payload(node: CodeNode | None) -> dict | None:
-    """Serialize a CodeNode for --json."""
-    return node_to_dict(node) if node is not None else None
-
-
-def _decision_payload(decision: Decision) -> dict:
-    """Serialize a Decision for --json."""
-    return decision_to_dict(decision)
 
 
 def decisions_command(
@@ -802,12 +629,12 @@ def decisions_command(
         include_events: Show event-tier records too.
         as_json: Emit JSON for editors and scripts.
     """
-    prefix = normalize_location_path(file) if file else ""
-    rows = [
-        d
-        for d in _load_all_decisions()
-        if not prefix or d.file_path == prefix or d.file_path.startswith(prefix)
-    ]
+    db = _resolve_db(file_path=file)
+    rows = []
+    if db.is_file():
+        with closing(connect(db)) as conn:
+            scope = normalize_user_path(file, db.parent.parent) if file else ""
+            rows = scoped_decisions(conn, scope)
     filtered = select_decisions(
         rows,
         include_events=include_events,

@@ -7,7 +7,7 @@ function esc(s: string): string {
     .replace(/>/g, "&gt;");
 }
 
-function card(d: DecisionCard): string {
+function card(d: DecisionCard, index: number): string {
   const alts = (d.alternatives || [])
     .map((a) => `<li>${esc(a)}</li>`)
     .join("");
@@ -22,25 +22,27 @@ function card(d: DecisionCard): string {
     <p><strong>Status</strong> ${esc(d.status)} · <strong>Confidence</strong> ${(d.confidence * 100).toFixed(0)}%</p>
     ${alts ? `<p><strong>Alternatives</strong></p><ul>${alts}</ul>` : ""}
     ${cons ? `<p><strong>Constraints</strong></p><ul>${cons}</ul>` : ""}
+    <button data-source="${index}">Open source</button>
   </article>`;
 }
 
-export function renderWhyHtml(result: WhyResult, snippet: string): string {
+export function renderWhyHtml(result: WhyResult, snippet: string, nonce: string): string {
   const decisions = result.decisions || [];
   const related = result.related || [];
   let body: string;
   if (decisions.length) {
-    body = decisions.map(card).join("");
+    body = "<h3>Direct evidence</h3>" + decisions.map(card).join("");
   } else if (related.length) {
     body =
-      `<p class="empty">No record is tied to this line, but this file is governed by:</p>` +
+      `<p class="empty">Related context</p>` +
       related.map(card).join("");
   } else {
-    body = `<p class="empty">No decision record found</p>`;
+    body = `<p class="empty">${esc(result.error || "No decision record found")}</p>`;
   }
   const binding = result.binding && result.binding !== "none" ? ` · ${esc(result.binding)}` : "";
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"/>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
 <style>
   body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); padding: 12px; }
   h2 { font-size: 14px; margin: 0 0 8px; }
@@ -55,6 +57,13 @@ export function renderWhyHtml(result: WhyResult, snippet: string): string {
   ${result.node ? `<div class="meta">${esc(result.node.kind)} ${esc(result.node.name)} · ${esc(result.node.commit_sha || "")}</div>` : ""}
   <pre>${esc(snippet)}</pre>
   ${body}
-  <button onclick="acquireVsCodeApi().postMessage({type:'openBrowser'})">Open in browser</button>
+  ${result.error ? '<button id="index">Index this workspace</button>' : ""}
+  <script nonce="${nonce}">
+    const vscode = acquireVsCodeApi();
+    document.querySelectorAll("[data-source]").forEach(button =>
+      button.addEventListener("click", () => vscode.postMessage({type: "source", index: Number(button.dataset.source)}))
+    );
+    document.getElementById("index")?.addEventListener("click", () => vscode.postMessage({type: "index"}));
+  </script>
 </body></html>`;
 }

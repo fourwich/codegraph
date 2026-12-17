@@ -82,21 +82,20 @@ def test_symbol_and_path_agree(tmp_path, monkeypatch) -> None:
     assert by_symbol == by_path
 
 
-def test_symbol_query_records_its_database(tmp_path, monkeypatch) -> None:
-    """The decision lookup reads `_QUERY_DB`; a symbol query must set it.
+def test_symbol_and_absolute_path_from_outside_repo(tmp_path, monkeypatch) -> None:
+    import json
 
-    Without this the later lookup falls through to the current directory and reports
-    no record, which looks like a repository with no rationale rather than a lookup
-    pointed at the wrong file.
-    """
-    _repo(tmp_path)
+    from typer.testing import CliRunner
+
+    from codegraph.cli import app
+
+    repo = tmp_path / "repo"
+    _repo(repo)
     monkeypatch.chdir(tmp_path)
-
-    import codegraph.commands.why as why_module
-
-    why_module._QUERY_DB = None
-    parse_location("make_response")
-    assert why_module._QUERY_DB == db_path_for_root(tmp_path)
+    symbol = CliRunner().invoke(app, ["why", "make_response", "--root", str(repo), "--json"])
+    path = CliRunner().invoke(app, ["why", f"{repo / 'src/app.py'}:100", "--json"])
+    assert symbol.exit_code == path.exit_code == 0
+    assert json.loads(symbol.stdout) == json.loads(path.stdout)
 
 
 def test_root_option_points_at_another_repository(tmp_path, monkeypatch) -> None:

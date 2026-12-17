@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 import webbrowser
@@ -62,8 +63,9 @@ def serve_command(
         )
         raise typer.Exit(code=1) from exc
 
+    host = os.environ.get("CODEGRAPH_HOST", "127.0.0.1")
     url = f"http://127.0.0.1:{port}/"
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info")
+    config = uvicorn.Config(app, host=host, port=port, log_level="info")
     server = uvicorn.Server(config)
     console.print(f"[bold green]CodeGraph UI[/] {url}")
     if open_browser:

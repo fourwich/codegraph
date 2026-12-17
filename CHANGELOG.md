@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Preserve symbol and call-edge history across incremental indexes.
+- Show direct decisions and related context consistently in the CLI and Web API.
+- Add provenance details, offline visualization, VS Code source navigation, and a local MCP server.
+
 ## 0.2.2
 
 ### Fixed

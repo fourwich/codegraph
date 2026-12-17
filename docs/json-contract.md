@@ -41,11 +41,16 @@ Guarantees:
 
 - `node` is the innermost live symbol covering the line, or `null` when no symbol
   covers it (a module docstring, an import, a blank line).
-- `binding` is `line`, `file`, `commit`, `dir` or `none` — how the answer was
-  reached. A caller that only trusts line-level evidence should check it.
-- `related` is the file-level fallback: the file is governed by these decisions
-  even though nothing is bound to this exact line. It is empty whenever
-  `decisions` is non-empty.
+- `binding` describes the evidence level. `line` means the answer is tied to the
+  current symbol or an explicit record at the location. `file`, `commit`, and
+  `dir` describe context carried in `related`. `none` means no matching evidence
+  or context was found.
+- `related` is only populated when `decisions` is empty. A context-only response
+  has exit code `1` and can still contain useful records.
+- `--explain` adds the indexed repository `root` and an `evidence` list with the
+  decision ID, source reference and path, evidence type, and matched node if any.
+- A bare name that matches more than one symbol returns exit code `2` with
+  `error` and `candidates` containing the matching locations.
 
 A decision object:
 
@@ -128,7 +133,7 @@ are not consumed by the editor extension.
 
 ```bash
 codegraph index . --json | jq .nodes
-codegraph why src/codegraph/storage.py:200 --json | jq '.decisions[0].reason'
+codegraph why insert_nodes --json | jq '.decisions[0].reason'
 codegraph graph --at 2026-10-29 --scope src --json | jq '.nodes'
 codegraph decisions --json | jq '.count'
 ```

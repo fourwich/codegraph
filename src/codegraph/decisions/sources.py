@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -13,8 +14,9 @@ from codegraph.decisions.extractor import (
     decisions_from_commit_body,
     extract_decisions_from_text,
     parse_adr_markdown,
+    version_heading,
 )
-from codegraph.git.history import GitHistory
+from codegraph.git.history import CommitInfo, GitHistory
 from codegraph.models import Decision, DecisionSource, DecisionTier
 
 logger = logging.getLogger(__name__)
@@ -114,14 +116,21 @@ def extract_from_changelog(repo_path: Path) -> list[Decision]:
         return []
 
     out: list[Decision] = []
+    release_heading = ""
+    fallback = _file_time(path)
     for heading, body in _sections(text):
+        version, _ = version_heading(f"{heading}: entry")
+        if version:
+            release_heading = heading
+        context = release_heading or heading
+        _, release_date = version_heading(f"{context}: entry")
         for bullet in _bullets(body):
             out.extend(
                 extract_decisions_from_text(
-                    f"{heading}: {bullet}",
+                    f"{context}: {bullet}",
                     source=DecisionSource.COMMENT,
-                    source_ref=f"{path.name} · {heading}",
-                    timestamp=_file_time(path),
+                    source_ref=f"{path.name} · {context}",
+                    timestamp=release_date or fallback,
                     file_path=path.name,
                     confidence=0.6,
                 )
@@ -134,13 +143,16 @@ def extract_from_commits(
     depth: int | None = 100,
     use_llm: bool = False,
     llm_model: str = "llama3.2",
+    *,
+    commits: Iterable[CommitInfo] | None = None,
 ) -> list[Decision]:
     """Extract rationale-like decisions from commit messages."""
-    try:
-        history = GitHistory(repo_path)
-    except ValueError as exc:
-        logger.warning("%s", exc)
-        return []
+    if commits is None:
+        try:
+            commits = GitHistory(repo_path).iter_commits(depth=depth)
+        except ValueError as exc:
+            logger.warning("%s", exc)
+            return []
 
     out: list[Decision] = []
     llm = None
@@ -152,7 +164,7 @@ def extract_from_commits(
             logger.warning("Ollama unavailable; continuing with rule-based extraction only")
             llm = None
 
-    for commit in history.iter_commits(depth=depth):
+    for commit in commits:
         try:
             ref = f"commit {commit.sha}"
             path = commit.changed_files[0] if commit.changed_files else ""
@@ -196,6 +208,7 @@ def extract_from_commits(
                     file_path=path,
                 )
                 if extra:
+                    extra.timestamp = commit.timestamp
                     extra.tier = _llm_tier(extra)
                     found.append(extra)
             out.extend(found)
@@ -267,6 +280,8 @@ def extract_all(
     depth: int | None = 100,
     use_llm: bool = False,
     llm_model: str = "llama3.2",
+    *,
+    commits: Iterable[CommitInfo] | None = None,
 ) -> list[Decision]:
     """Extract records from all supported sources.
 
@@ -276,7 +291,9 @@ def extract_all(
     merged: dict[str, Decision] = {}
     by_key: dict[tuple[str, str], Decision] = {}
     for source_items in (
-        extract_from_commits(repo_path, depth=depth, use_llm=use_llm, llm_model=llm_model),
+        extract_from_commits(
+            repo_path, depth=depth, use_llm=use_llm, llm_model=llm_model, commits=commits
+        ),
         extract_from_adrs(repo_path),
         extract_from_changelog(repo_path),
     ):

@@ -1,16 +1,16 @@
 ┌────────────────────────────── Matched CodeNode ──────────────────────────────┐
 │    kind: function    name: insert_nodes                                      │
-│    range: src/codegraph/storage.py:199-223                                   │
+│    range: src/codegraph/storage.py:218-242                                   │
 │    language: python                                                          │
-│    valid: 2026-10-28 → current                                               │
-│    commit: 329d59c29957eb1a28d526f05b937c7aaecc70a4                          │
+│    valid: 2026-11-20 → current                                               │
+│    commit: f16feddbc0282d0f1b5bd98d7f10752dbb867733                          │
 └──────────────────────────────────────────────────────────────────────────────┘
-Query src/codegraph/storage.py:200 → 1 matched line-level decision(s)
+Query src/codegraph/storage.py:218 → 1 line-level decision(s)
 
 ┌─────────── Decision #1: Use SQLite (stdlib `sqlite3`) as the sto… ───────────┐
 │                                                                              │
 │  [Location]                                                                  │
-│    src/codegraph/storage.py:200                                              │
+│    src/codegraph/storage.py:218                                              │
 │  [Decision]                                                                  │
 │    Use SQLite (stdlib `sqlite3`) as the store under `.codegraph/graph.db`.   │
 │  [Reason]                                                                    │
@@ -23,7 +23,7 @@ Query src/codegraph/storage.py:200 → 1 matched line-level decision(s)
 │    · In-memory only (rejected: cannot time-travel after the process exits).  │
 │  [Source]                                                                    │
 │    adr · ADR 001-use-sqlite-default                                          │
-│    author: unknown · date: 2026-10-03                                        │
+│    author: unknown · date: 2026-12-17                                        │
 │  [Status]                                                                    │
 │    ✅ active                                                                 │
 │  [Constraints]                                                               │

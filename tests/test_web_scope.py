@@ -148,7 +148,8 @@ def test_why_labels_the_directory_fallback(tmp_path: Path, monkeypatch) -> None:
     body = client.get("/api/why", params={"file": "lib/other.py", "line": 5}).json()
 
     assert body["binding"] == "dir"
-    assert [d["uid"] for d in body["decisions"]] == ["lib_dec"]
+    assert body["decisions"] == []
+    assert [d["uid"] for d in body["related"]] == ["lib_dec"]
 
 
 def test_dir_fallback_never_reaches_the_whole_graph(tmp_path: Path, monkeypatch) -> None:

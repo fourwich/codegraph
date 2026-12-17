@@ -1,6 +1,6 @@
 [project]
 name = "codegraphx"
-version = "0.2.2"
+version = "0.4.0.dev0"
 description = "Turn code structure, history, and design decisions into one queryable graph"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -43,6 +43,8 @@ serve = [
 llm = [
     "httpx>=0.27.0",
 ]
+# Read-only stdio server for coding assistants.
+mcp = ["mcp>=1.9,<2"]
 # One extra per grammar. They are additive, not exclusive: install the ones your
 # repository needs, e.g. "codegraphx[python,go]". The grammars ship in the base install
 # too, because splitting 8 MB across six extras costs more in confusion than it saves.
@@ -76,6 +78,7 @@ Documentation = "https://github.com/fourwich/codegraph#readme"
 
 [project.scripts]
 codegraph = "codegraph.cli:app"
+codegraph-mcp = "codegraph.mcp_server:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -139,6 +142,3 @@ omit = ["*/tests/*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-markers = [
-    "dgraph: tests that require a live Dgraph cluster",
-]

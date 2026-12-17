@@ -49,6 +49,11 @@ class GitHistory:
             except InvalidGitRepositoryError as exc:
                 raise ValueError(f"Not a git repository: {repo_path}") from exc
 
+        shallow = Path(self._repo.common_dir) / "shallow"
+        self._shallow = (
+            set(shallow.read_text(encoding="ascii").splitlines()) if shallow.is_file() else set()
+        )
+
     @property
     def root(self) -> Path:
         """Return the repository working tree root."""
@@ -83,6 +88,27 @@ class GitHistory:
                 continue
             yield info
 
+    def first_parent_commits(
+        self, head: str, *, depth: int | None = None, after: str | None = None
+    ) -> list[CommitInfo]:
+        """Return one linear history, newest first, without expanding old diffs."""
+        rev = f"{after}..{head}" if after else head
+        commits = (
+            self._repo.iter_commits(rev, first_parent=True, max_count=depth)
+            if depth else self._repo.iter_commits(rev, first_parent=True)
+        )
+        return [self._to_info(c) for c in commits]
+
+    def first_parent_contains(self, head: str, ancestor: str) -> bool:
+        """Check ancestry along the snapshots represented by the index."""
+        return ancestor in self._repo.git.rev_list("--first-parent", head).splitlines()
+
+    def head_sha(self) -> str:
+        """Read HEAD once for a consistent indexing snapshot."""
+        if not self._repo.head.is_valid():
+            return ""
+        return self._repo.head.commit.hexsha
+
     def get_file_at_commit(self, commit_sha: str, file_path: str) -> str:
         """Return file text at a commit.
 
@@ -94,13 +120,14 @@ class GitHistory:
             File contents as text. Empty string when missing.
         """
         rel = file_path.replace("\\", "/")
+        tree = self._repo.commit(commit_sha).tree
         try:
-            blob = self._repo.commit(commit_sha).tree / rel
-            data = blob.data_stream.read()
-            return data.decode("utf-8", errors="replace")
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("File %s not in %s: %s", rel, commit_sha, exc)
+            blob = tree / rel
+        except KeyError:
             return ""
+        if blob.type != "blob" or blob.mode == 0o120000:
+            return ""
+        return blob.data_stream.read().decode("utf-8", errors="replace")
 
     def get_commits_touching(self, file_path: str) -> list[CommitInfo]:
         """Return commits that modified a path (newest first)."""
@@ -120,11 +147,7 @@ class GitHistory:
 
     def list_files_at_commit(self, commit_sha: str) -> list[str]:
         """List blob paths under the tree at a commit."""
-        try:
-            tree = self._repo.commit(commit_sha).tree
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Cannot read tree for %s: %s", commit_sha, exc)
-            return []
+        tree = self._repo.commit(commit_sha).tree
         paths: list[str] = []
         for blob in tree.traverse():
             if getattr(blob, "type", None) == "blob":
@@ -136,16 +159,17 @@ class GitHistory:
         timestamp = datetime.fromtimestamp(commit.committed_date, tz=timezone.utc)
         changed: list[str] = []
         try:
-            if commit.parents:
+            if commit.parents and commit.hexsha not in self._shallow:
                 diffs = commit.parents[0].diff(commit, create_patch=False)
                 for diff in diffs:
-                    path = diff.b_path or diff.a_path
-                    if path:
-                        changed.append(path)
+                    for path in (diff.a_path, diff.b_path):
+                        if path and path not in changed:
+                            changed.append(path)
             else:
                 changed = [item.path for item in commit.tree.traverse() if item.type == "blob"]
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Changed files for %s: %s", commit.hexsha, exc)
+        except Exception:
+            logger.exception("Cannot read changed files for %s", commit.hexsha)
+            raise
 
         return CommitInfo(
             sha=commit.hexsha,

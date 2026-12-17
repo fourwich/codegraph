@@ -8,6 +8,8 @@ from pathlib import Path
 
 from codegraph.models import CodeNode, Edge
 
+CallSite = tuple[str, str, int, str]
+
 
 class BaseParser(ABC):
     """Base class for language parsers."""
@@ -16,7 +18,7 @@ class BaseParser(ABC):
 
     def __init__(self) -> None:
         # Call sites: (caller_name, callee_name, line, file_path)
-        self._calls: list[tuple[str, str, int, str]] = []
+        self._calls: list[CallSite] = []
 
     @abstractmethod
     def parse_file(self, path: Path) -> list[CodeNode]:
@@ -52,7 +54,7 @@ class BaseParser(ABC):
     def extract_edges(
         self,
         nodes: list[CodeNode],
-        calls: list[tuple[str, str, int, str]] | None = None,
+        calls: list[CallSite] | None = None,
         scope: list[CodeNode] | None = None,
     ) -> list[Edge]:
         """Derive relationship edges from hierarchy and call records.
@@ -103,7 +105,7 @@ class BaseParser(ABC):
     def _call_edges(
         self,
         nodes: list[CodeNode],
-        calls: list[tuple[str, str, int, str]] | None = None,
+        calls: list[CallSite] | None = None,
         scope: list[CodeNode] | None = None,
     ) -> list[Edge]:
         """Match call sites to known nodes and emit uses edges.
@@ -117,15 +119,18 @@ class BaseParser(ABC):
         """
         sites = self._calls if calls is None else calls
         by_name: dict[str, list[CodeNode]] = {}
-        for node in list(nodes) + list(scope or []):
+        callers: dict[tuple[str, str], list[CodeNode]] = {}
+        for node in nodes:
+            callers.setdefault((node.file_path, node.name), []).append(node)
+        for node in {n.uid: n for n in [*nodes, *(scope or [])]}.values():
             by_name.setdefault(node.name, []).append(node)
-
-        ordered = sorted(nodes, key=lambda n: (n.line_start, n.line_end))
         edges: list[Edge] = []
         seen: set[tuple[str, str, int]] = set()
 
         for caller_name, callee_name, line, file_path in sites:
-            caller = self._find_caller(ordered, caller_name, line, file_path)
+            caller = self._find_caller(
+                callers.get((file_path, caller_name), []), caller_name, line, file_path
+            )
             targets = by_name.get(callee_name, [])
             if caller is None or not targets:
                 continue

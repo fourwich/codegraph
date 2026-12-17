@@ -47,6 +47,7 @@ export default defineConfig({
           { text: "VS Code", link: "/integrations/vscode" },
           { text: "Cursor / Copilot", link: "/integrations/cursor" },
           { text: "Ollama", link: "/integrations/ollama" },
+          { text: "MCP", link: "/integrations/mcp" },
         ],
       },
       {

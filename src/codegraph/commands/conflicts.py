@@ -18,7 +18,7 @@ from codegraph.models import (
     normalize_location_path,
     select_decisions,
 )
-from codegraph.storage import connect, db_path_for_root, query_all_decisions
+from codegraph.storage import connect, find_db, scope_matches, scoped_decisions
 
 console = Console()
 
@@ -39,28 +39,28 @@ def filter_scope(decisions: list[Decision], scope: str) -> list[Decision]:
         path = normalize_location_path(d.file_path or "").replace("\\", "/")
         if not prefix or prefix == ".":
             out.append(d)
-        elif path and (path.startswith(prefix) or f"/{prefix}/" in f"/{path}"):
+        elif path and scope_matches(path, prefix):
             out.append(d)
     return out
 
 
-def load_decisions(*, include_events: bool = False) -> list[Decision]:
+def load_decisions(*, include_events: bool = False, scope: str = ".") -> list[Decision]:
     """Load records from the local graph database, decisions only by default.
 
     Detecting contradictions between commit subjects is noise, so event-tier
     records are skipped unless explicitly requested.
     """
-    return select_decisions(_load_all(), include_events=include_events)
+    return select_decisions(_load_all(scope), include_events=include_events)
 
 
-def _load_all() -> list[Decision]:
+def _load_all(scope: str) -> list[Decision]:
     """Load every stored record."""
-    db = db_path_for_root(Path.cwd())
-    if not db.exists():
+    db = find_db(Path.cwd())
+    if db is None:
         return []
     conn = connect(db)
     try:
-        return query_all_decisions(conn)
+        return scoped_decisions(conn, scope)
     finally:
         conn.close()
 
@@ -151,7 +151,7 @@ def conflicts_command(
         console.print("[bold red]Invalid argument[/] --format must be table or json")
         raise typer.Exit(code=2)
 
-    decisions = filter_scope(load_decisions(), scope)
+    decisions = [d for d in load_decisions(scope=scope) if d.status is DecisionStatus.ACCEPTED]
     conflicts = detect_all(decisions)
     if format == "json":
         render_json(conflicts, scope)

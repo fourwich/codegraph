@@ -17,11 +17,12 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 
 # Historical notes keep the numbers that were true when they were written.
-SKIP = {"release_notes_v0.1.0.md"}
+SKIP = {"release_notes_v0.1.0.md", "devpost_edit_kit.md", "competition_submission.md"}
 
 # Two shapes are in use for the test count: prose ("154 tests passing") and the
 # shields.io URL ("tests-154%20passing"), which a word-boundary pattern misses.
@@ -56,35 +57,11 @@ def actual_command_count() -> int:
     Typer builds the help table at runtime, so the count comes from invoking it rather
     than from a hardcoded list that could drift the same way the documents did.
     """
-    import subprocess
+    from typer.main import get_command
 
-    exe = ROOT / ".venv" / "Scripts" / "codegraph.exe"
-    if not exe.is_file():
-        exe = ROOT / ".venv" / "bin" / "codegraph"
-    known = {
-        "index",
-        "why",
-        "decisions",
-        "conflicts",
-        "graph",
-        "diff",
-        "serve",
-        "export",
-        "install-skills",
-    }
-    try:
-        result = subprocess.run(
-            [str(exe), "--help"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return 0
-    found = {name for name in known if name in (result.stdout or "")}
-    return len(found)
+    from codegraph.cli import app
+
+    return len(get_command(app).commands)
 
 
 def missing_optional_dependencies() -> list[str]:
@@ -97,6 +74,7 @@ def missing_optional_dependencies() -> list[str]:
     probes = {
         "serve": ("fastapi", "uvicorn"),
         "llm": ("httpx",),
+        "mcp": ("mcp",),
     }
     missing: list[str] = []
     for extra, modules in probes.items():
@@ -122,14 +100,18 @@ def material_files() -> list[Path]:
 
 
 def _pytest(args: list[str]) -> str:
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", *args],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    with TemporaryDirectory(prefix="codegraph-materials-") as temp:
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", str(ROOT / "tests"), *args],
+            cwd=temp,
+            env={**os.environ, "COVERAGE_FILE": str(Path(temp) / ".coverage")},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    if result.returncode != 0:
+        _diagnose("pytest did not complete successfully", result.stdout + result.stderr)
     return result.stdout
 
 
@@ -179,7 +161,7 @@ def collected_test_count() -> int:
     from_junit = _junit_test_count(ROOT / "tests.xml")
     if from_junit is not None:
         return from_junit
-    stdout = _pytest(["--collect-only", "-q", "-m", "not dgraph"])
+    stdout = _pytest(["--collect-only", "-q"])
     match = re.search(r"(\d+)\s+tests?\s+collected", stdout)
     if match is None:
         _diagnose("Could not read the collected test count", stdout)
@@ -191,9 +173,9 @@ def coverage_percent() -> int:
     from_xml = _coverage_from_xml(ROOT / "coverage.xml")
     if from_xml is not None:
         return from_xml
-    stdout = _pytest(
-        ["-q", "--cov=src/codegraph", "--cov-report=term", "-m", "not dgraph"]
-    )
+    stdout = _pytest([
+        "-q", "--cov=codegraph", f"--cov-config={ROOT / 'pyproject.toml'}", "--cov-report=term",
+    ])
     match = re.search(r"^TOTAL\s+\d+\s+\d+\s+(\d+)%", stdout, re.MULTILINE)
     if match is None:
         _diagnose("Could not read the coverage total", stdout)
@@ -242,7 +224,7 @@ def main() -> int:
             f"  skipped: {', '.join(sorted(set(missing)))} extra(s) not installed, "
             "so the measured totals are not comparable with the documents"
         )
-        print("  install them to verify: pip install -e \".[serve,llm]\"")
+        print("  install them to verify: pip install -e \".[serve,llm,mcp]\"")
         return 0
 
     expected = {

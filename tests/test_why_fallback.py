@@ -70,24 +70,14 @@ def test_why_file_level_fallback(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["why", "src/codegraph/cli.py:24"])
 
-    assert result.exit_code == 0
+    assert result.exit_code == 1
     assert "Use Typer for the CLI" in result.output
-    assert "file-level decision" in result.output
-
-    from codegraph.commands.why import load_decisions_sqlite
-
-    rows, level = load_decisions_sqlite(
-        "src/codegraph/cli.py", 24, root=tmp_path, commit_sha=""
-    )
-    assert level == "file"
-    assert rows[0].content == "Use Typer for the CLI"
-    assert "Rich" in rows[0].reason
-    assert rows[0].content != rows[0].reason
+    assert "Context scope: file" in result.output
 
 
 def test_why_dir_level_fallback(tmp_path: Path) -> None:
     """Directory prefix fallback returns at most 5 decisions."""
-    from codegraph.commands.why import load_decisions_sqlite
+    from codegraph.commands.why import query_why
 
     db = db_path_for_root(tmp_path)
     conn = connect(db)
@@ -111,9 +101,10 @@ def test_why_dir_level_fallback(tmp_path: Path) -> None:
     finally:
         conn.close()
 
-    rows, level = load_decisions_sqlite("src/codegraph/missing.py:1", 1, root=tmp_path)
-    assert level == "dir"
-    assert len(rows) == 5
+    result = query_why(db, "src/codegraph/missing.py", 1)
+    assert result.binding == "dir"
+    assert result.decisions == []
+    assert len(result.related) == 5
 
 
 def _seed_governed_file(tmp_path: Path) -> None:
@@ -172,7 +163,7 @@ def test_why_reports_a_decision_that_governs_the_whole_file(
     result = runner.invoke(app, ["why", "src/app.py:1"])
 
     assert result.exit_code == 1
-    assert "governed by" in result.output
+    assert "Related context" in result.output
     assert "Parse sources with tree-sitter" in result.output
     assert "ADR 002-use-tree-sitter" in result.output
 

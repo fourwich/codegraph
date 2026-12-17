@@ -8,8 +8,9 @@ from pathlib import Path
 
 from tree_sitter import Language, Node, Parser
 
-from codegraph.models import CodeNode, make_uid, normalize_location_path
+from codegraph.models import CodeNode, normalize_location_path
 from codegraph.parser.base import BaseParser
+from codegraph.parser.common import make_node
 
 logger = logging.getLogger(__name__)
 
@@ -96,8 +97,8 @@ class PythonParser(BaseParser):
         next_fn = current_fn
 
         if kind and name:
-            code_node = self._make_node(
-                node, rel, kind, name, parent_uid, commit_sha, valid_from
+            code_node = make_node(
+                node, rel, kind, name, parent_uid, self.language, commit_sha, valid_from
             )
             out.append(code_node)
             if kind in {"class", "function"}:
@@ -119,31 +120,6 @@ class PythonParser(BaseParser):
                 commit_sha=commit_sha,
                 valid_from=valid_from,
             )
-
-    def _make_node(
-        self,
-        node: Node,
-        rel: str,
-        kind: str,
-        name: str,
-        parent_uid: str | None,
-        commit_sha: str = "",
-        valid_from: datetime | None = None,
-    ) -> CodeNode:
-        """Build a CodeNode from an AST node."""
-        return CodeNode(
-            uid=make_uid(rel, kind, name, node.start_point[0] + 1, commit_sha),
-            kind=kind,
-            name=name,
-            file_path=rel,
-            line_start=node.start_point[0] + 1,
-            line_end=node.end_point[0] + 1,
-            language=self.language,
-            parent_uid=parent_uid,
-            commit_sha=commit_sha,
-            valid_from=valid_from or datetime.fromtimestamp(0),
-            valid_to=None,
-        )
 
     @staticmethod
     def _decl_name(node: Node, raw: bytes) -> str | None:

@@ -12,7 +12,7 @@ from rich.table import Table
 from codegraph.git.refs import RefError, resolve_ref
 from codegraph.i18n import help_text
 from codegraph.models import Decision, DecisionChange, select_decisions
-from codegraph.storage import connect, db_path_for_root, query_decisions_at
+from codegraph.storage import connect, db_path_for_root, find_db, scoped_decisions
 
 console = Console()
 
@@ -172,20 +172,23 @@ def diff_command(
         console.print("[bold red]Invalid argument[/] from must be earlier than to")
         raise typer.Exit(code=2)
 
-    db_path = db_path_for_root(root)
+    db_path = find_db(root) or db_path_for_root(root)
     if not db_path.exists():
         console.print("[bold red]No index found[/] Run codegraph index first")
         raise typer.Exit(code=1)
 
     conn = connect(db_path)
     try:
-        from_decs = select_decisions(query_decisions_at(conn, from_ts, scope))
-        to_decs = select_decisions(query_decisions_at(conn, to_ts, scope))
+        from_decs = select_decisions(scoped_decisions(conn, scope, from_ts))
+        to_decs = select_decisions(scoped_decisions(conn, scope, to_ts))
     finally:
         conn.close()
 
     if not from_decs and not to_decs:
-        console.print("[yellow]No decisions in scope[/]")
+        if format == "json":
+            render_json([])
+        else:
+            console.print("[yellow]No decisions in scope[/]")
         raise typer.Exit(code=0)
 
     changes = compute_changes(from_decs, to_decs)

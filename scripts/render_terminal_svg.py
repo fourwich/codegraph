@@ -58,8 +58,8 @@ def main() -> int:
     assets.mkdir(parents=True, exist_ok=True)
 
     jobs = [
-        ("why.txt", "codegraph why src/codegraph/storage.py:200", "why.svg", None),
-        ("index.txt", "codegraph index . --depth 50", "index.svg", None),
+        ("why.txt", "codegraph why insert_nodes", "why.svg", None),
+        ("index.txt", "codegraph index . --depth 50 --full", "index.svg", None),
         ("decisions.txt", "codegraph decisions --timeline", "decisions.svg", 22),
         ("conflicts.txt", "codegraph conflicts", "conflicts.svg", None),
     ]

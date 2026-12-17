@@ -14,6 +14,7 @@ screenshot cannot silently show something the tool stopped printing.
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import subprocess
@@ -45,7 +46,7 @@ WARNING = re.compile(r"^WARNING .*$", re.MULTILINE)
 # different screenshot on a fresh clone. A full run is deterministic.
 JOBS: list[tuple[str, list[str]]] = [
     ("index.txt", ["index", ".", "--depth", "50", "--full"]),
-    ("why.txt", ["why", "src/codegraph/storage.py:200"]),
+    ("why.txt", ["why", "insert_nodes"]),
     ("decisions.txt", ["decisions", "--timeline"]),
     ("conflicts.txt", ["conflicts"]),
 ]
@@ -67,6 +68,10 @@ def clean(text: str) -> str:
 
 def main() -> int:
     """Run each command and write its captured output."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repository", type=Path, default=ROOT)
+    args = parser.parse_args()
+    repository = args.repository.resolve()
     CAPTURES.mkdir(parents=True, exist_ok=True)
     failures = 0
     for name, args in JOBS:
@@ -75,15 +80,20 @@ def main() -> int:
         # and turn every `·` into a Chinese character before this script saw it.
         result = subprocess.run(
             [sys.executable, "-m", "codegraph.cli", *args],
-            cwd=ROOT,
+            cwd=repository,
             env=ENV,
             capture_output=True,
         )
-        # `why` exits 0 here; a non-zero exit is still a capture we want to see.
+
         text = clean(
             result.stdout.decode("utf-8", errors="replace")
             + result.stderr.decode("utf-8", errors="replace")
         )
+        if name == "why.txt" and (result.returncode or "ADR 001" not in text):
+            print(f"  {name}: ADR-001 unavailable (exit {result.returncode})", file=sys.stderr)
+            failures += 1
+            continue
+        text = text.replace(str(repository), ".")
         if not text.strip():
             print(f"  {name}: EMPTY (exit {result.returncode})", file=sys.stderr)
             failures += 1

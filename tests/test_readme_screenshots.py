@@ -45,8 +45,8 @@ def test_captures_are_present_and_non_empty() -> None:
 def test_svg_matches_its_capture() -> None:
     """Every rendered line is the captured line, blank lines aside."""
     titles = {
-        "why.svg": "codegraph why src/codegraph/storage.py:200",
-        "index.svg": "codegraph index . --depth 50",
+        "why.svg": "codegraph why insert_nodes",
+        "index.svg": "codegraph index . --depth 50 --full",
         "conflicts.svg": "codegraph conflicts",
     }
     for capture, svg in PAIRS:

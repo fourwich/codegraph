@@ -11,6 +11,7 @@ on:
       - "demo.cast"
       - "vendor/**"
       - "docs-site/**"
+      - "docs/assets/why.svg"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -56,6 +57,8 @@ jobs:
           if [ -d vendor ]; then cp -r vendor _site/; fi
           if [ -f demo.cast ]; then cp demo.cast _site/; fi
           cp -r docs-site/.vitepress/dist _site/docs
+          mkdir -p _site/docs/assets
+          cp docs/assets/why.svg _site/docs/assets/why.svg
           ls -la _site
 
       - name: Setup Pages

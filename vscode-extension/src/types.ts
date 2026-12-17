@@ -35,6 +35,9 @@ export interface WhyResult {
   binding?: string;
   /** Decisions that govern the whole file, when nothing is bound to the line. */
   related?: DecisionCard[];
+  evidence?: { decision_uid: string; kind: string; source_path: string }[];
+  error?: string;
+  root?: string;
 }
 
 export interface IndexResult {

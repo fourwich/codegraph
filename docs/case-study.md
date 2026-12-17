@@ -121,7 +121,7 @@ Honest result: Express `lib/` did not produce contradictory accepted decisions u
   they name — a `governs:` declaration, a backticked path, or a distinctive
   backticked identifier. Express has no ADR directory, so nothing there is
   governed; in this repository `<!-- governs: src/codegraph/storage.py -->` is
-  what makes `why src/codegraph/storage.py:200` return ADR-001.
+  what makes `why insert_nodes` return ADR-001.
 - `why lib/router/index.js:100` returned no decision when that exact line was not
   inside a linked node range in this shallow history.
 - `--format` date refs must match a calendar day that contains a commit;

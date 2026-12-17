@@ -31,22 +31,50 @@ jobs:
       - name: Mypy
         run: mypy src/codegraph
 
+      - name: Pytest (base and dev dependencies)
+        run: pytest -q
+
+  full:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package with all service extras
+        run: pip install -e ".[dev,serve,llm,mcp]"
       - name: Pytest
-        run: pytest -q --cov=src/codegraph --cov-report=xml --junitxml=tests.xml -m "not dgraph"
-
-      - name: Materials match the measured numbers
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
-        run: python scripts/check_materials.py
-
-      - name: README screenshots match the tool output
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: pytest -q --cov=src/codegraph --cov-report=xml --junitxml=tests.xml
+      - name: Verify the README quick start
         run: |
+          codegraph index . --depth 50 --json
+          codegraph why insert_nodes --json | python -c 'import json,sys; assert any(d["source_ref"].startswith("ADR 001") for d in json.load(sys.stdin)["decisions"])'
+      - name: Verify README materials
+        run: |
+          python scripts/check_materials.py
           python scripts/render_terminal_svg.py
           git diff --exit-code docs/assets/
 
       - name: Upload coverage
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         uses: codecov/codecov-action@v4
         continue-on-error: true
         with:
           files: coverage.xml
+
+  vscode:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vscode-extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: vscode-extension/package-lock.json
+      - run: npm ci
+      - run: npm run compile
+      - run: npx --yes @vscode/vsce@3.7.1 package --no-dependencies

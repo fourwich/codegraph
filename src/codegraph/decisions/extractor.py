@@ -581,7 +581,7 @@ def decision_from_sentence(
     if resolved_tier is DecisionTier.DECISION and not is_usable_decision_content(raw_content):
         return None
     uid = make_uid(file_path or source_ref, "decision", uid_prefix, max(line or 1, 1))
-    uid = f"{uid}::{content_fingerprint(content)}"
+    uid = f"{uid}::{content_fingerprint(source_ref + chr(0) + content)}"
     return Decision(
         uid=uid,
         content=content,

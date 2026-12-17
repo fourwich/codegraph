@@ -10,48 +10,25 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 
 from codegraph import __version__
-from codegraph.models import Decision, normalize_location_path, select_decisions
+from codegraph.commands.graph import DateError, local_day_end, parse_date
+from codegraph.commands.why import query_why
+from codegraph.models import decision_to_dict, normalize_location_path, select_decisions
 from codegraph.storage import (
     connect,
     count_edges_at,
     db_path_for_root,
+    find_db,
     list_edges_at,
-    query_all_decisions,
-    query_decisions_for_file,
     query_nodes_at,
+    scope_matches,
+    scoped_decisions,
 )
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
 def _sqlite_path() -> Path:
-    return db_path_for_root(Path.cwd())
-
-
-def _matches_scope(path: str, prefix: str) -> bool:
-    """True when a path is the scope itself or lives under it."""
-    if not prefix or prefix == ".":
-        return True
-    candidate = normalize_location_path(path or "")
-    return bool(candidate) and (candidate == prefix or candidate.startswith(prefix + "/"))
-
-
-def _governed_paths(conn) -> dict[str, set[str]]:
-    """Map each decision to the code files it is bound to."""
-    rows = conn.execute(
-        "SELECT DISTINCT decision_uid, file_path FROM decision_code_links"
-    ).fetchall()
-    out: dict[str, set[str]] = {}
-    for decision_uid, file_path in rows:
-        out.setdefault(str(decision_uid), set()).add(str(file_path))
-    return out
-
-
-def _in_scope(decision: Decision, prefix: str, governed: dict[str, set[str]]) -> bool:
-    """A decision is in scope when it was recorded there or governs code there."""
-    if _matches_scope(decision.file_path, prefix):
-        return True
-    return any(_matches_scope(path, prefix) for path in governed.get(decision.uid, ()))
+    return find_db() or db_path_for_root(Path.cwd())
 
 
 def _load_graph_sqlite(at: datetime, scope: str) -> dict[str, Any]:
@@ -62,24 +39,31 @@ def _load_graph_sqlite(at: datetime, scope: str) -> dict[str, Any]:
     """
     db_path = _sqlite_path()
     if not db_path.exists():
-        return {"nodes": [], "edges": [], "decisions": [], "stats": _empty_stats(),
+        return {"nodes": [], "edges": [], "decisions": [], "links": [], "stats": _empty_stats(),
                 "scope": normalize_location_path(scope) or "."}
     prefix = normalize_location_path(scope).rstrip("/")
     conn = connect(db_path)
     try:
+        conn.execute("BEGIN")
         nodes = query_nodes_at(conn, at, prefix)
         edge_count = count_edges_at(conn, at, prefix)
         edges = list_edges_at(conn, at, prefix, limit=400)
-        governed = _governed_paths(conn)
-        decisions = [
-            d
-            for d in select_decisions(query_all_decisions(conn))
-            if d.timestamp.date() <= at.date() and _in_scope(d, prefix, governed)
+        decisions = select_decisions(scoped_decisions(conn, prefix, at))
+        decision_ids = {d.uid for d in decisions[:50]}
+        lineages = {n.lineage or n.uid: n.uid for n in nodes}
+        links = [
+            {"decision_uid": uid, "node_uid": lineages[lineage]}
+            for uid, lineage in conn.execute(
+                "SELECT DISTINCT l.decision_uid, COALESCE(NULLIF(n.lineage, ''), n.uid) "
+                "FROM decision_code_links l JOIN nodes n ON n.uid = l.node_uid"
+            )
+            if uid in decision_ids and lineage in lineages
         ]
         return {
             "nodes": [_node_json(n) for n in nodes],
             "edges": edges,
-            "decisions": [_decision_json(d) for d in decisions[:50]],
+            "decisions": [decision_to_dict(d) for d in decisions[:50]],
+            "links": links,
             "stats": {
                 "nodes": len(nodes),
                 "edges": edge_count,
@@ -112,26 +96,6 @@ def _node_json(node: Any) -> dict[str, Any]:
     }
 
 
-def _decision_json(decision: Decision) -> dict[str, Any]:
-    return {
-        "uid": decision.uid,
-        "content": decision.content,
-        "reason": decision.reason,
-        "alternatives": decision.alternatives,
-        "status": decision.status.value,
-        "source": decision.source.value,
-        "source_ref": decision.source_ref,
-        "timestamp": decision.timestamp.isoformat(),
-        "author": decision.author,
-        "file_path": decision.file_path,
-        "line": decision.line,
-        "constraints": decision.constraints,
-        "confidence": decision.confidence,
-        "category": decision.category,
-        "tier": decision.tier.value,
-    }
-
-
 def create_app() -> FastAPI:
     """Build the FastAPI application."""
     app = FastAPI(title="CodeGraph", version=__version__)
@@ -150,7 +114,7 @@ def create_app() -> FastAPI:
     def static_files(path: str) -> FileResponse:
         """Serve CSS/JS assets."""
         target = (STATIC_DIR / path).resolve()
-        if not str(target).startswith(str(STATIC_DIR.resolve())):
+        if not target.is_relative_to(STATIC_DIR.resolve()):
             raise HTTPException(status_code=404, detail="Not found")
         if not target.is_file():
             raise HTTPException(status_code=404, detail="Not found")
@@ -167,37 +131,12 @@ def create_app() -> FastAPI:
     @app.get("/api/why")
     def api_why(
         file: str = Query(...),
-        line: int = Query(...),
+        line: int = Query(..., ge=1),
+        at: str = Query(default=""),
     ) -> JSONResponse:
-        """Return node + decisions for a file:line.
-
-        Uses the same resolution as `codegraph why`, so the UI and the CLI
-        cannot disagree about whether a decision exists for a line.
-        """
-        from codegraph.commands.why import load_code_node_sqlite, load_decisions_sqlite
-
         path = normalize_location_path(file)
-        db_path = _sqlite_path()
-        node = None
-        decisions: list[Decision] = []
-        level = "none"
-        if db_path.exists():
-            root = db_path.parent.parent
-            found = load_code_node_sqlite(path, line, root=root)
-            node = _node_json(found) if found else None
-            rows, level = load_decisions_sqlite(
-                path, line, root=root, commit_sha=found.commit_sha if found else ""
-            )
-            decisions = select_decisions(rows)
-        return JSONResponse(
-            {
-                "file": path,
-                "line": line,
-                "node": node,
-                "decisions": [_decision_json(d) for d in decisions[:10]],
-                "binding": level,
-            }
-        )
+        result = query_why(_sqlite_path(), path, line, at=_parse_date(at))
+        return JSONResponse(result.payload(path, line))
 
     @app.get("/api/decisions")
     def api_decisions(
@@ -205,19 +144,16 @@ def create_app() -> FastAPI:
     ) -> JSONResponse:
         """Return decision timeline for a file or all decisions."""
         db_path = _sqlite_path()
-        decisions: list[Decision] = []
+        decisions = []
         if db_path.exists():
             conn = connect(db_path)
             try:
-                decisions = (
-                    query_decisions_for_file(conn, normalize_location_path(file))
-                    if file
-                    else query_all_decisions(conn)
+                decisions = select_decisions(
+                    scoped_decisions(conn, file, datetime.now(timezone.utc))
                 )
-                decisions = select_decisions(decisions)
             finally:
                 conn.close()
-        return JSONResponse({"decisions": [_decision_json(d) for d in decisions]})
+        return JSONResponse({"decisions": [decision_to_dict(d) for d in decisions]})
 
     @app.get("/api/timeline")
     def api_timeline(
@@ -235,11 +171,9 @@ def _parse_date(raw: str) -> datetime:
     if not value:
         return datetime.now(timezone.utc)
     try:
-        day = datetime.strptime(value, "%Y-%m-%d")
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid date: {raw}") from exc
-    # Use end-of-day so nodes stamped later the same day are included.
-    return day.replace(hour=23, minute=59, second=59)
+        return local_day_end(parse_date(value))
+    except DateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _timeline_sqlite(scope: str) -> list[str]:
@@ -250,19 +184,12 @@ def _timeline_sqlite(scope: str) -> list[str]:
     prefix = normalize_location_path(scope).rstrip("/")
     conn = connect(db_path)
     try:
-        if not prefix or prefix == ".":
-            rows = conn.execute(
-                "SELECT DISTINCT substr(valid_from, 1, 10) AS d FROM nodes "
-                "WHERE valid_from IS NOT NULL ORDER BY d"
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT DISTINCT substr(valid_from, 1, 10) AS d FROM nodes "
-                "WHERE valid_from IS NOT NULL AND (file_path = ? OR file_path LIKE ?) "
-                "ORDER BY d",
-                (prefix, prefix + "/%"),
-            ).fetchall()
-        return [r[0] for r in rows if r[0]]
+        times = {stamp for path, stamp in conn.execute(
+            "SELECT DISTINCT file_path, valid_from FROM nodes WHERE valid_from IS NOT NULL "
+            "UNION SELECT DISTINCT file_path, valid_to FROM nodes WHERE valid_to IS NOT NULL"
+        ) if scope_matches(path, prefix)}
+        dates = {datetime.fromisoformat(stamp).astimezone().date().isoformat() for stamp in times}
+        return sorted(dates)
     finally:
         conn.close()
 

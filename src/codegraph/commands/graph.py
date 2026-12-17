@@ -15,7 +15,9 @@ from codegraph.storage import (
     connect,
     count_edges_at,
     db_path_for_root,
+    find_db,
     query_nodes_at,
+    scoped_decisions,
 )
 
 console = Console()
@@ -41,7 +43,7 @@ def local_day_end(day: date) -> datetime:
     boundary has to be UTC too. Treating local midnight as if it were UTC put the
     cut-off eight hours late east of Greenwich.
     """
-    return datetime.combine(day, time(23, 59, 59)).astimezone(timezone.utc)
+    return datetime.combine(day, time.max).astimezone(timezone.utc)
 
 
 def filter_decisions_at(decisions: list[Decision], at: date) -> list[Decision]:
@@ -53,16 +55,16 @@ def load_snapshot_sqlite(
     root: Path, at: date, scope: str
 ) -> tuple[int, int, int, list[str], list[Decision]]:
     """Load a historical snapshot from SQLite."""
-    db_path = db_path_for_root(root)
+    db_path = find_db(root) or db_path_for_root(root)
     at_dt = local_day_end(at)
     if not db_path.exists():
         return 0, 0, 0, [], []
 
     conn = connect(db_path)
     try:
+        conn.execute("BEGIN")
         nodes = query_nodes_at(conn, at_dt, scope)
-        decisions = filter_decisions_at(_load_decisions(conn, scope), at)
-        # Deduplicate symbol versions for a readable summary (keep newest range).
+        decisions = select_decisions(scoped_decisions(conn, scope, at_dt))
         summary = _unique_node_summaries(nodes)
         edge_count = count_edges_at(conn, at_dt, scope)
         return (
@@ -77,29 +79,11 @@ def load_snapshot_sqlite(
 
 
 def _unique_node_summaries(nodes: list[CodeNode]) -> list[str]:
-    """Return one summary line per (file, name), preferring the tightest range."""
-    best: dict[tuple[str, str], CodeNode] = {}
-    for node in nodes:
-        key = (node.file_path, node.name)
-        prev = best.get(key)
-        if prev is None or (node.line_end - node.line_start) < (prev.line_end - prev.line_start):
-            best[key] = node
-    lines = [
+    """Show a small sample of distinct declarations, including scoped methods."""
+    return [
         f"{n.kind} {n.name} @ {n.file_path}:{n.line_start}-{n.line_end}"
-        for n in best.values()
+        for n in nodes[:8]
     ]
-    return lines[:8]
-
-
-def _load_decisions(conn, scope: str) -> list[Decision]:
-    """Load decisions from DB, optionally filtered by scope prefix."""
-    from codegraph.storage import query_all_decisions
-
-    rows = select_decisions(query_all_decisions(conn))
-    prefix = (scope or "").replace("\\", "/").rstrip("/")
-    if prefix and prefix != ".":
-        rows = [d for d in rows if d.file_path.startswith(prefix)]
-    return rows
 
 
 def summarize_changes(at: date, sample_nodes: list[str], decisions: list[Decision]) -> list[str]:
@@ -108,7 +92,7 @@ def summarize_changes(at: date, sample_nodes: list[str], decisions: list[Decisio
     for item in sample_nodes:
         lines.append(f"Structure: {item}")
     for decision in decisions:
-        if decision.timestamp.date() == at:
+        if decision.timestamp.astimezone().date() == at:
             lines.append(f"Decision: {decision.content} ({decision.source_ref})")
     if not lines:
         lines.append(f"No nodes valid at {at.isoformat()} for this scope")

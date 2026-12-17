@@ -1,94 +1,115 @@
+import { randomBytes } from "crypto";
 import * as path from "path";
 import * as vscode from "vscode";
-import { runIndex, runWhy } from "./client";
+import { readCommit, runIndex, runWhy } from "./client";
+import type { DecisionCard } from "./types";
 import { renderWhyHtml } from "./webview";
 
 function cliPath(): string {
   return vscode.workspace.getConfiguration("codegraph").get<string>("cliPath") || "codegraph";
 }
 
+async function indexWorkspace(root: string): Promise<void> {
+  await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: "CodeGraph: indexing workspace" },
+    async () => {
+      const result = await runIndex(cliPath(), root);
+      void vscode.window.showInformationMessage(
+        `CodeGraph: indexed ${result.nodes} node versions, ${result.decisions} records`
+      );
+    }
+  );
+}
+
+async function openSource(root: string, decision: DecisionCard): Promise<void> {
+  const commit = /^commit ([a-f0-9]{7,64})$/i.exec(decision.source_ref);
+  if (commit) {
+    const content = await readCommit(root, commit[1]);
+    await vscode.window.showTextDocument(
+      await vscode.workspace.openTextDocument({ content, language: "diff" }), { preview: true }
+    );
+    return;
+  }
+  if (!decision.file_path) return;
+  const target = path.resolve(root, decision.file_path);
+  const relative = path.relative(root, target);
+  if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return;
+  const document = await vscode.workspace.openTextDocument(vscode.Uri.file(target));
+  const editor = await vscode.window.showTextDocument(document, { preview: true });
+  if (decision.line && decision.line <= document.lineCount) {
+    const position = new vscode.Position(decision.line - 1, 0);
+    editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
+  }
+}
+
+function report(error: unknown): void {
+  void vscode.window.showErrorMessage(
+    `CodeGraph: ${error instanceof Error ? error.message : String(error)}`
+  );
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand("codegraph.showDecision", async () => {
       const editor = vscode.window.activeTextEditor;
-      if (!editor) {
-        void vscode.window.showWarningMessage("CodeGraph: open a file first");
+      if (!editor || editor.document.uri.scheme !== "file") {
+        void vscode.window.showWarningMessage("CodeGraph: open a local file first");
         return;
       }
       const doc = editor.document;
+      if (doc.isDirty) {
+        void vscode.window.showInformationMessage("CodeGraph uses indexed source line numbers.");
+      }
       const line = editor.selection.active.line + 1;
-      const file = doc.uri.fsPath;
-      const snippetStart = Math.max(0, line - 3);
-      const snippetEnd = Math.min(doc.lineCount, line + 2);
+      const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
+      const root = folder?.uri.fsPath || path.dirname(doc.uri.fsPath);
       const snippet = doc.getText(
-        new vscode.Range(snippetStart, 0, snippetEnd, 0)
+        new vscode.Range(Math.max(0, line - 3), 0, Math.min(doc.lineCount, line + 2), 0)
       );
       try {
-        const result = await runWhy(cliPath(), file, line);
-        if (!result) {
-          void vscode.window.showWarningMessage("CodeGraph: no result from CLI");
-          return;
-        }
+        const result = await runWhy(cliPath(), doc.uri.fsPath, line, folder?.uri.fsPath);
         const panel = vscode.window.createWebviewPanel(
-          "codegraphDecision",
-          "CodeGraph: Decision",
-          vscode.ViewColumn.Beside,
+          "codegraphDecision", "CodeGraph: Decision", vscode.ViewColumn.Beside,
           { enableScripts: true }
         );
-        panel.webview.html = renderWhyHtml(result, snippet);
-        panel.webview.onDidReceiveMessage((msg) => {
-          if (msg && msg.type === "openBrowser") {
-            void vscode.env.openExternal(
-              vscode.Uri.parse("https://fourwich.github.io/codegraph")
-            );
+        const nonce = randomBytes(16).toString("hex");
+        panel.webview.html = renderWhyHtml(result, snippet, nonce);
+        const cards = result.decisions.length ? result.decisions : result.related || [];
+        const listener = panel.webview.onDidReceiveMessage(async (msg) => {
+          try {
+            if (msg?.type === "source" && Number.isInteger(msg.index) && cards[msg.index]) {
+              await openSource(result.root || root, cards[msg.index]);
+            } else if (msg?.type === "index" && result.error) {
+              await indexWorkspace(result.root || root);
+              const refreshed = await runWhy(cliPath(), doc.uri.fsPath, line, folder?.uri.fsPath);
+              cards.splice(0, cards.length, ...(refreshed.decisions.length
+                ? refreshed.decisions : refreshed.related || []));
+              panel.webview.html = renderWhyHtml(refreshed, snippet, nonce);
+            }
+          } catch (error) {
+            report(error);
           }
         });
-      } catch (err) {
-        void vscode.window.showErrorMessage(
-          `CodeGraph: ${err instanceof Error ? err.message : String(err)}`
-        );
+        panel.onDidDispose(() => listener.dispose());
+      } catch (error) {
+        report(error);
       }
-    })
-  );
-
-  context.subscriptions.push(
+    }),
     vscode.commands.registerCommand("codegraph.indexWorkspace", async () => {
-      const folders = vscode.workspace.workspaceFolders;
-      const root = folders?.[0]?.uri.fsPath;
-      if (!root) {
-        void vscode.window.showWarningMessage("CodeGraph: open a workspace folder");
-        return;
-      }
-      try {
-        const result = await runIndex(cliPath(), root);
-        void vscode.window.showInformationMessage(
-          `CodeGraph: indexed ${result.nodes} nodes, ${result.decisions} decisions`
-        );
-      } catch (err) {
-        void vscode.window.showErrorMessage(
-          `CodeGraph index failed: ${err instanceof Error ? err.message : String(err)}`
-        );
-      }
-    })
-  );
-
-  context.subscriptions.push(
+      const folders = vscode.workspace.workspaceFolders || [];
+      const doc = vscode.window.activeTextEditor?.document;
+      const folder = doc && vscode.workspace.getWorkspaceFolder(doc.uri);
+      const target = folder || (folders.length > 1
+        ? await vscode.window.showWorkspaceFolderPick() : folders[0]);
+      if (target) await indexWorkspace(target.uri.fsPath).catch(report);
+      else if (!folders.length) void vscode.window.showWarningMessage("CodeGraph: open a workspace folder");
+    }),
     vscode.commands.registerCommand("codegraph.openWebView", () => {
       void vscode.env.openExternal(vscode.Uri.parse("http://127.0.0.1:8080/"));
     })
   );
 
-  const autoIndex = vscode.workspace
-    .getConfiguration("codegraph")
-    .get<boolean>("autoIndex");
-  if (autoIndex) {
+  if (vscode.workspace.getConfiguration("codegraph").get<boolean>("autoIndex")) {
     void vscode.commands.executeCommand("codegraph.indexWorkspace");
   }
 }
-
-export function deactivate(): void {
-  /* no-op */
-}
-
-// keep path import referenced for future workspace path joins
-void path;

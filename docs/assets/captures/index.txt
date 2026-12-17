@@ -1,14 +1,19 @@
-Indexing D:\CodeGraph ... depth=50
-  Indexing
-  Walk Git history
-  Parse snapshots with tree-sitter
-  Extract decisions from commits/ADRs
-  Write graph store
+Indexing
+C:\Users\ASUS\AppData\Local\Temp\codegraph-docs-1a7f93ab-a41a-4786-85ce-7bcee2a8
+e979 ... depth=50
+  Read Git history           ------------------------------------- 1/1   0:00:04
+  Parse snapshots            ------------------------------------- 50/50 0:00:01
+  Extract and bind decisions ------------------------------------- 1/1   0:00:04
+  Save graph                 ------------------------------------- 1/1   0:00:00
 
-Index complete  D:\CodeGraph
+Index complete
+C:\Users\ASUS\AppData\Local\Temp\codegraph-docs-1a7f93ab-a41a-4786-85ce-7bcee2a8
+e979
   · Commits walked: 50
-  · Nodes: 1457
-  · Edges: 3050
-  · Decisions: 84
-  · Database: D:\CodeGraph\.codegraph\graph.db
-Next: codegraph why <file>:<line>  to view a decision card
+  · Nodes: 1518
+  · Edges: 4463
+  · Decisions: 127
+  · Database:
+C:\Users\ASUS\AppData\Local\Temp\codegraph-docs-1a7f93ab-a41a-4786-85ce-7bcee2a8
+e979\.codegraph\graph.db
+Next: codegraph why <file>:<line>

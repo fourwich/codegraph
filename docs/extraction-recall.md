@@ -96,7 +96,7 @@ Adding `<!-- governs: src/... -->` (or `governs: src/...` front matter) is the
 cheapest way to make an ADR answer for the code it describes. In this repository
 17 of the 20 decision-tier records have line links: 4 ADRs through their
 `governs:` declaration, and the CHANGELOG entries through the lines they touched.
-So `why src/codegraph/storage.py:200` returns ADR-001 instead of nothing. The two
+So `why insert_nodes` returns ADR-001 instead of nothing. The two
 unbound ADRs (server-side sessions vs stateless JWT) are a deliberate conflicting
 pair that governs no code.
 

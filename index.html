@@ -41,19 +41,18 @@
     <!-- Hero -->
     <section class="hero">
       <div class="hero__copy">
-        <p class="eyebrow">MVP · MIT · Built for a real developer pain point</p>
         <h1>
-          The<br />
-          <span class="hero__accent">decision memory layer</span>
-          for your codebase
+          Trace code back to its
+          <span class="hero__accent">design decisions</span>
         </h1>
         <p class="hero__lead">
-          Turn code structure, history, and design decisions into one queryable graph.
-          Not just <em>who</em> changed a line — <em>why</em> it exists.
+          Query a line or symbol for the reason recorded in Git history, an ADR, or
+          the changelog. Build the index locally and follow each answer to its source.
         </p>
+        <div class="hero__install"><code>pip install codegraphx</code></div>
         <div class="hero__actions">
           <a class="btn btn--primary" href="demo.html">60-second demo</a>
-          <a class="btn btn--ghost" href="#cli">CLI commands</a>
+          <a class="btn btn--ghost" href="https://github.com/fourwich/codegraph">GitHub</a>
         </div>
         <ul class="hero__tags" aria-label="Core capabilities">
           <li>tree-sitter parsing</li>
@@ -115,7 +114,7 @@
         <h2>Three layers, one graph</h2>
         <p class="section__intro">
           Parse code with tree-sitter into AST relations (<code>uses</code> / <code>defined_by</code>) and store them in a local SQLite database,
-          then overlay the Git timeline and decisions from PRs, issues, and ADRs.
+          then overlay the Git timeline and decisions from commits, ADRs, and changelogs.
           Query any historical snapshot of the code graph — or the decision behind a single line.
         </p>
 
@@ -134,7 +133,7 @@
             <div class="arch__node">
               <span class="arch__kicker">Input</span>
               <strong>Decision sources</strong>
-              <span>PR · Issue · ADR</span>
+              <span>Commit · ADR · Changelog</span>
             </div>
           </div>
           <div class="arch__flow" aria-hidden="true">
@@ -200,18 +199,9 @@
       <div class="section__inner">
         <p class="section__label">03 — Demo</p>
         <h2>One “why” in the terminal</h2>
-        <p class="section__intro">Simulated <code>codegraph why</code> output. The real CLI supports <code>--help</code> and full JSON.</p>
-
-        <div class="terminal" id="cli-terminal">
-          <div class="terminal__bar">
-            <span class="terminal__dots" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span class="terminal__title">codegraph — why</span>
-            <button class="terminal__replay" type="button" id="replay-btn">Replay</button>
-          </div>
-          <div class="terminal__body" id="terminal-body" aria-live="polite">
-            <!-- filled by JS -->
-          </div>
-        </div>
+        <img class="demo-capture" src="docs/assets/why.svg" loading="lazy"
+             alt="CodeGraph explains why insert_nodes uses SQLite, with the reason and ADR source." />
+        <p><a href="demo.html">Watch the terminal recording</a></p>
       </div>
     </section>
 
@@ -219,7 +209,7 @@
     <section class="section section--alt" id="cli">
       <div class="section__inner">
         <p class="section__label">04 — Command contract</p>
-        <h2>Eight core commands</h2>
+        <h2>Command reference</h2>
         <p class="section__intro">Stable interfaces first. Every command supports <code>--help</code>.</p>
 
         <div class="cmd-list" id="cmd-list">
@@ -231,7 +221,7 @@
           <article class="cmd cmd--hl">
             <code class="cmd__name">codegraph why &lt;file&gt;:&lt;line&gt;</code>
             <p>Return the decision provenance card for that line</p>
-            <span class="cmd__flags">core</span>
+            <span class="cmd__flags">--explain · --json</span>
           </article>
           <article class="cmd">
             <code class="cmd__name">codegraph graph --at &lt;date&gt;</code>
@@ -263,6 +253,11 @@
             <p>Decision changes between two versions</p>
             <span class="cmd__flags">--format json</span>
           </article>
+          <article class="cmd">
+            <code class="cmd__name">codegraph install-skills</code>
+            <p>Teach coding assistants when to query the index</p>
+            <span class="cmd__flags">--target · --list</span>
+          </article>
         </div>
       </div>
     </section>
@@ -272,7 +267,6 @@
       <div class="section__inner">
         <p class="section__label">05 — Graph model</p>
         <h2>Three entity types; relations are the answers</h2>
-        <p class="section__intro">The schema is a core contract. Changes require a migration plan and explicit confirmation.</p>
 
         <div class="schema-grid">
           <article class="schema-card">
@@ -346,7 +340,6 @@
       <div class="section__inner">
         <p class="section__label">06 — Stack</p>
         <h2>Strict defaults. No silent swaps.</h2>
-        <p class="section__intro">If a choice looks wrong, explain why and get confirmation before changing it.</p>
 
         <div class="stack-table" role="table" aria-label="Technology stack">
           <div class="stack-row stack-row--head" role="row">
@@ -359,7 +352,7 @@
           <div class="stack-row" role="row"><span>CLI</span><strong>Python + Typer</strong><span>Python 3.10+</span></div>
           <div class="stack-row" role="row"><span>Visualization</span><strong>Cytoscape.js</strong><span>Local web graph view</span></div>
           <div class="stack-row" role="row"><span>Optional LLM</span><strong>Ollama</strong><span>Local-first</span></div>
-          <div class="stack-row" role="row"><span>Quality</span><strong>pytest · ruff · mypy</strong><span>over 80% coverage, 340 tests</span></div>
+          <div class="stack-row" role="row"><span>Quality</span><strong>pytest · ruff · mypy</strong><span>over 80% coverage, 350 tests</span></div>
           <div class="stack-row" role="row"><span>Delivery</span><strong>GitHub Actions</strong><span>lint · types · tests</span></div>
         </div>
       </div>

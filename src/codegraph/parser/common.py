@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from hashlib import blake2b
 from pathlib import Path
 
 from tree_sitter import Node
@@ -133,7 +134,8 @@ def make_node(
 ) -> CodeNode:
     """Build a CodeNode from an AST node."""
     return CodeNode(
-        uid=make_uid(rel, kind, name, node.start_point[0] + 1, commit_sha),
+        uid=make_uid(rel, kind, name, node.start_point[0] + 1, commit_sha,
+                     column=node.start_point[1]),
         kind=kind,
         name=name,
         file_path=rel,
@@ -143,5 +145,18 @@ def make_node(
         parent_uid=parent_uid,
         commit_sha=commit_sha,
         valid_from=valid_from or datetime.fromtimestamp(0),
-        valid_to=None,
+        signature=declaration_signature(node),
+        source_digest=blake2b(node.text or b"", digest_size=16).hexdigest(),
     )
+
+
+def declaration_signature(node: Node) -> str:
+    """Distinguish overloads in the same lexical scope without using line numbers."""
+    current: Node | None = node
+    while current is not None:
+        parameters = current.child_by_field_name("parameters")
+        if parameters is not None:
+            text = (parameters.text or b"").decode("utf-8", errors="replace")
+            return " ".join(text.split())
+        current = current.child_by_field_name("declarator")
+    return ""

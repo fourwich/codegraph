@@ -11,11 +11,14 @@
 ## Run
 
 ```bash
-.venv\Scripts\python.exe benchmarks\bench_index.py --files 1000 --out bench_repo
-.venv\Scripts\python.exe benchmarks\bench_query.py --root . --iterations 200
+python benchmarks/bench_index.py --files 1000
+python benchmarks/bench_query.py --root . --iterations 200
 ```
+
+The index benchmark generates the same Git revisions for a given file count. It
+reports both revision IDs and JSON timings for a cold build, an unchanged rerun,
+and a single-file edit. It uses a temporary repository for each run.
 
 ## Notes
 
-This repository (multi-commit Python/TS/HTML) indexes ~244 node versions quickly.
-Use `bench_index.py` for synthetic scale tests on your machine.
+Compare runs with the same file count, revision IDs, Python version, and hardware.

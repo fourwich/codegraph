@@ -75,6 +75,7 @@ def parse_files_parallel(
     nodes: list[CodeNode] = []
     calls: list[tuple[str, str, int, str]] = []
 
+    workers = min(workers, len(payloads), 61)
     if workers == 1 or len(payloads) < 4:
         for payload in payloads:
             n, c = _parse_one(payload)

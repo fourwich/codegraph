@@ -7,7 +7,7 @@ CodeGraph reports that instead of inventing a decision.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 
 from pydantic import BaseModel, Field
@@ -56,13 +56,18 @@ class CodeNode(BaseModel):
     commit_sha: str = Field(default="", description="Commit that introduced the node")
     parent_uid: str | None = Field(default=None, description="Parent node uid; None if top-level")
     valid_from: datetime = Field(
-        default_factory=lambda: datetime.fromtimestamp(0),
+        default_factory=lambda: datetime.fromtimestamp(0, timezone.utc),
         description="When this node version became valid",
     )
     valid_to: datetime | None = Field(
         default=None,
         description="When this version stopped being valid; None means current",
     )
+
+    identity: str = ""
+    lineage: str = ""
+    signature: str = ""
+    source_digest: str = ""
 
     def contains_line(self, line: int) -> bool:
         """Return True when line falls inside this node (inclusive)."""
@@ -77,6 +82,9 @@ class Edge(BaseModel):
     kind: str = Field(description="uses / defined_by / contains")
     file_path: str = Field(default="", description="File where the edge appears")
     line: int = Field(default=1, ge=1, description="Line where the edge appears")
+
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
 
 
 class Decision(BaseModel):
@@ -112,7 +120,10 @@ class Decision(BaseModel):
 
 def normalize_location_path(raw: str) -> str:
     """Normalize a user path to forward slashes for matching."""
-    return raw.strip().replace("\\", "/").lstrip("./")
+    value = raw.strip().replace("\\", "/")
+    while value.startswith("./"):
+        value = value[2:]
+    return value
 
 
 def select_decisions(
@@ -143,10 +154,13 @@ def select_decisions(
     return out
 
 
-def make_uid(file_path: str, kind: str, name: str, line_start: int, commit_sha: str = "") -> str:
+def make_uid(file_path: str, kind: str, name: str, line_start: int, commit_sha: str = "",
+             *, column: int = 0) -> str:
     """Build a stable node uid, optionally versioned by commit."""
     path = normalize_location_path(file_path)
     base = f"{path}::{kind}::{name}@{line_start}"
+    if column:
+        base += f":{column}"
     if commit_sha:
         return f"{base}::{commit_sha[:12]}"
     return base

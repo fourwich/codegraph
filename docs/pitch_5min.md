@@ -44,7 +44,7 @@ on that line showing a name and a date.
 ## 2. Live demo (0:40–2:05)
 
 **On screen:** terminal, typing `codegraph index .` (show the summary lines only),
-then `codegraph why src/codegraph/storage.py:200`.
+then `codegraph why insert_nodes`.
 
 > One command builds the graph. Structure from tree-sitter, history from Git
 > commits, decisions from commit bodies, ADRs and CHANGELOGs.
@@ -135,7 +135,7 @@ one slide.
 
 **On screen:** README status block and the live site.
 
-> Today: 340 tests, over 80% coverage, 9 commands, 7 languages, and a green CI matrix.
+> Today: 350 tests, over 80% coverage, 9 commands, 7 languages, and a green CI matrix.
 > Every number in the README is measured by a script, not typed by hand.
 >
 > What's next is publishing to PyPI so `pip install` works without cloning, and
@@ -151,5 +151,5 @@ one slide.
 > here?" with a decision card: the reason, the rejected alternative, and the commit
 > that introduced it. It parses seven languages, versions the graph from real Git
 > history so you can query any past date, and stays silent when no decision was
-> ever recorded. 340 tests, an honest precision number on Express.js, and a green
+> ever recorded. 350 tests, an honest precision number on Express.js, and a green
 > CI matrix. Decisions as data, not lost chat history.

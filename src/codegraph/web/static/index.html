@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CodeGraph — Visualizer</title>
   <link rel="stylesheet" href="/static/styles.css" />
-  <script src="https://unpkg.com/cytoscape@3.28.1/dist/cytoscape.min.js"></script>
+  <script src="/static/cytoscape.min.js"></script>
 </head>
 <body>
   <header class="top">
@@ -15,15 +15,19 @@
       <input id="time" type="range" min="0" max="0" value="0" />
       <span id="time-label">now</span>
     </div>
-    <div class="stats" id="stats">nodes 0 · edges 0 · decisions 0</div>
+    <div class="stats" id="stats" aria-live="polite">nodes 0 · edges 0 · decisions 0</div>
   </header>
 
   <main class="layout">
     <aside class="panel left">
       <h2>Filters</h2>
       <label>Scope
-        <input id="scope" type="text" placeholder="src" value="src" />
+        <input id="scope" type="text" placeholder="src" value="." />
       </label>
+      <label>Find a symbol
+        <input id="search" type="text" placeholder="Name or file path" autocomplete="off" />
+      </label>
+      <label><input id="focus" type="checkbox" /> Focus on selected node</label>
       <fieldset>
         <legend>Node kinds</legend>
         <label><input type="checkbox" class="kind" value="function" checked /> function</label>

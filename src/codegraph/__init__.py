@@ -19,7 +19,7 @@ def _version_from_pyproject() -> str | None:
         import tomllib
 
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (ImportError, OSError, ValueError):
         return None
     candidate = data.get("project", {}).get("version")
     return candidate if isinstance(candidate, str) else None

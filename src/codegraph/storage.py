@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from codegraph.models import CodeNode, Decision, DecisionTier, Edge
+from codegraph.models import CodeNode, Decision, DecisionTier, Edge, normalize_location_path
 
 DEFAULT_DB_REL = Path(".codegraph") / "graph.db"
 
@@ -23,7 +23,10 @@ CREATE TABLE IF NOT EXISTS nodes (
   parent_uid TEXT,
   valid_from TEXT,
   valid_to TEXT,
-  commit_sha TEXT
+  commit_sha TEXT,
+  identity TEXT DEFAULT '',
+  lineage TEXT DEFAULT '',
+  source_digest TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS decision_code_links (
   decision_uid TEXT NOT NULL,
@@ -40,7 +43,20 @@ CREATE TABLE IF NOT EXISTS edges (
   to_uid TEXT,
   kind TEXT,
   file_path TEXT,
-  line INT
+  line INT,
+  valid_from TEXT,
+  valid_to TEXT
+);
+CREATE TABLE IF NOT EXISTS call_sites (
+  caller TEXT NOT NULL,
+  callee TEXT NOT NULL,
+  line INTEGER NOT NULL,
+  file_path TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calls_file ON call_sites(file_path);
+CREATE TABLE IF NOT EXISTS index_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  payload TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS decisions (
   uid TEXT PRIMARY KEY,
@@ -66,6 +82,9 @@ _NODE_MIGRATIONS = (
     ("valid_from", "TEXT"),
     ("valid_to", "TEXT"),
     ("commit_sha", "TEXT"),
+    ("identity", "TEXT DEFAULT ''"),
+    ("lineage", "TEXT DEFAULT ''"),
+    ("source_digest", "TEXT DEFAULT ''"),
 )
 
 
@@ -90,6 +109,8 @@ def find_db(start: Path | None = None) -> Path | None:
         db = candidate / DEFAULT_DB_REL
         if db.is_file():
             return db
+        if (candidate / ".git").exists():
+            break
     return None
 
 
@@ -108,6 +129,14 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_nodes(conn)
     _migrate_decision_category(conn)
     _migrate_links(conn)
+    edge_columns = {row[1] for row in conn.execute("PRAGMA table_info(edges)")}
+    for column in ("valid_from", "valid_to"):
+        if column not in edge_columns:
+            conn.execute(f"ALTER TABLE edges ADD COLUMN {column} TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_file ON nodes(file_path, line_start)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_name ON nodes(name)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_lineage ON nodes(lineage)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_edges_live ON edges(valid_to)")
     conn.commit()
 
 
@@ -144,7 +173,7 @@ def _migrate_nodes(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE nodes ADD COLUMN {name} {coltype}")
 
 
-def clear_graph(conn: sqlite3.Connection) -> None:
+def clear_graph(conn: sqlite3.Connection, *, commit: bool = True) -> None:
     """Delete existing graph rows before a full rebuild.
 
     Only call this for a full rebuild (`codegraph index --full`, or a first
@@ -153,16 +182,19 @@ def clear_graph(conn: sqlite3.Connection) -> None:
     """
     conn.execute("DELETE FROM edges")
     conn.execute("DELETE FROM nodes")
+    conn.execute("DELETE FROM call_sites")
     conn.execute("DELETE FROM decisions")
     conn.execute("DELETE FROM decision_code_links")
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def load_nodes(conn: sqlite3.Connection) -> list[CodeNode]:
     """Return every stored CodeNode version, oldest first."""
     rows = conn.execute(
         "SELECT uid, kind, name, file_path, line_start, line_end, language, parent_uid, "
-        "valid_from, valid_to, commit_sha FROM nodes ORDER BY valid_from"
+        "valid_from, valid_to, commit_sha, identity, lineage, source_digest "
+        "FROM nodes ORDER BY valid_from"
     ).fetchall()
     return [_row_to_node(row) for row in rows]
 
@@ -170,7 +202,7 @@ def load_nodes(conn: sqlite3.Connection) -> list[CodeNode]:
 def load_edges(conn: sqlite3.Connection) -> list[Edge]:
     """Return every stored Edge."""
     rows = conn.execute(
-        "SELECT from_uid, to_uid, kind, file_path, line FROM edges"
+        "SELECT from_uid, to_uid, kind, file_path, line, valid_from, valid_to FROM edges"
     ).fetchall()
     return [
         Edge(
@@ -179,49 +211,31 @@ def load_edges(conn: sqlite3.Connection) -> list[Edge]:
             kind=str(r[2] or "uses"),
             file_path=str(r[3] or ""),
             line=max(int(r[4] or 1), 1),
+            valid_from=datetime.fromisoformat(r[5]) if r[5] else None,
+            valid_to=datetime.fromisoformat(r[6]) if r[6] else None,
         )
         for r in rows
     ]
 
 
-def _chunks(values: list[str], size: int = 500) -> list[list[str]]:
-    """Split a list into chunks small enough for SQLite parameter limits."""
-    return [values[i : i + size] for i in range(0, len(values), size)]
-
-
-def replace_graph_rows(conn: sqlite3.Connection, node_uids: list[str]) -> None:
-    """Delete only the rows an incremental run is about to re-insert.
-
-    Untouched history stays in place, so a second `codegraph index` cannot wipe
-    the graph. Decisions and their line links are always fully re-derived by the
-    indexer, so they are replaced wholesale. Edges are rewritten from the merged
-    in-memory set, which keeps the edge count stable across runs.
-
-    Args:
-        conn: Open SQLite connection.
-        node_uids: Node uids being rewritten.
-    """
-    conn.execute("DELETE FROM decisions")
-    conn.execute("DELETE FROM decision_code_links")
-    conn.execute("DELETE FROM edges")
-    for chunk in _chunks(node_uids):
-        marks = ",".join("?" * len(chunk))
-        conn.execute(f"DELETE FROM nodes WHERE uid IN ({marks})", chunk)
-    conn.commit()
-
-
 def _dt(value: datetime | None) -> str | None:
     """Serialize datetime for SQLite storage."""
-    return value.isoformat() if value else None
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat()
 
 
-def insert_nodes(conn: sqlite3.Connection, nodes: list[CodeNode]) -> None:
+def insert_nodes(
+    conn: sqlite3.Connection, nodes: list[CodeNode], *, commit: bool = True
+) -> None:
     """Bulk insert node versions."""
     conn.executemany(
         "INSERT OR REPLACE INTO nodes "
         "(uid, kind, name, file_path, line_start, line_end, language, parent_uid, "
-        "valid_from, valid_to, commit_sha) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "valid_from, valid_to, commit_sha, identity, lineage, source_digest) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (
                 n.uid,
@@ -235,14 +249,20 @@ def insert_nodes(conn: sqlite3.Connection, nodes: list[CodeNode]) -> None:
                 _dt(n.valid_from),
                 _dt(n.valid_to),
                 n.commit_sha,
+                n.identity,
+                n.lineage,
+                n.source_digest,
             )
             for n in nodes
         ],
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
-def insert_edges(conn: sqlite3.Connection, edges: list[Edge]) -> None:
+def insert_edges(
+    conn: sqlite3.Connection, edges: list[Edge], *, commit: bool = True
+) -> None:
     """Bulk insert edges, one row per (from, to, kind).
 
     A call site produces one edge, so a function that calls `format` fifty times
@@ -257,19 +277,21 @@ def insert_edges(conn: sqlite3.Connection, edges: list[Edge]) -> None:
     """
     if not edges:
         return
-    seen: set[tuple[str, str, str]] = set()
-    rows: list[tuple[str, str, str, str, int]] = []
+    seen = set()
+    rows = []
     for edge in edges:
-        key = (edge.from_uid, edge.to_uid, edge.kind)
+        key = (edge.from_uid, edge.to_uid, edge.kind, _dt(edge.valid_from))
         if key in seen:
             continue
         seen.add(key)
-        rows.append((edge.from_uid, edge.to_uid, edge.kind, edge.file_path, edge.line))
+        rows.append((*key[:3], edge.file_path, edge.line, key[3], _dt(edge.valid_to)))
     conn.executemany(
-        "INSERT INTO edges (from_uid, to_uid, kind, file_path, line) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO edges (from_uid, to_uid, kind, file_path, line, valid_from, valid_to) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
         rows,
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def _tier_value(decision: Decision) -> str:
@@ -278,7 +300,9 @@ def _tier_value(decision: Decision) -> str:
     return tier.value if isinstance(tier, DecisionTier) else str(tier)
 
 
-def insert_decisions(conn: sqlite3.Connection, decisions: list[Decision]) -> None:
+def insert_decisions(
+    conn: sqlite3.Connection, decisions: list[Decision], *, commit: bool = True
+) -> None:
     """Bulk insert extracted decisions."""
     conn.executemany(
         "INSERT OR REPLACE INTO decisions "
@@ -294,7 +318,7 @@ def insert_decisions(conn: sqlite3.Connection, decisions: list[Decision]) -> Non
                 d.status.value,
                 d.source.value,
                 d.source_ref,
-                d.timestamp.isoformat(),
+                _dt(d.timestamp),
                 d.author,
                 d.file_path,
                 d.line,
@@ -306,7 +330,8 @@ def insert_decisions(conn: sqlite3.Connection, decisions: list[Decision]) -> Non
             for d in decisions
         ],
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def count_nodes(conn: sqlite3.Connection) -> int:
@@ -341,6 +366,9 @@ def _row_to_node(row: tuple) -> CodeNode:
         valid_from,
         valid_to,
         commit_sha,
+        identity,
+        lineage,
+        source_digest,
     ) = row
     return CodeNode(
         uid=uid,
@@ -354,6 +382,9 @@ def _row_to_node(row: tuple) -> CodeNode:
         valid_from=datetime.fromisoformat(valid_from) if valid_from else datetime.fromtimestamp(0),
         valid_to=datetime.fromisoformat(valid_to) if valid_to else None,
         commit_sha=commit_sha or "",
+        identity=identity or "",
+        lineage=lineage or "",
+        source_digest=source_digest or "",
     )
 
 
@@ -381,12 +412,12 @@ def find_node_at_line(
     reference = at or datetime.now(timezone.utc)
     rows = conn.execute(
         "SELECT uid, kind, name, file_path, line_start, line_end, language, parent_uid, "
-        "valid_from, valid_to, commit_sha "
+        "valid_from, valid_to, commit_sha, identity, lineage, source_digest "
         "FROM nodes WHERE file_path = ? AND line_start <= ? AND line_end >= ? "
-        "AND (valid_to IS NULL OR valid_to >= ?) "
+        "AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?) "
         "ORDER BY (valid_to IS NULL) DESC, (line_end - line_start) ASC, valid_from DESC "
         "LIMIT 1",
-        (file_path, line, line, reference.isoformat()),
+        (file_path, line, line, _dt(reference), _dt(reference)),
     ).fetchall()
     if not rows:
         return None
@@ -417,29 +448,30 @@ def find_nodes_by_name(
     Returns:
         Live versions of that name, most specific first. Empty when nothing matches.
     """
+    now = _dt(datetime.now(timezone.utc))
     rows = conn.execute(
         "SELECT uid, kind, name, file_path, line_start, line_end, language, parent_uid, "
-        "valid_from, valid_to, commit_sha "
-        "FROM nodes WHERE name = ? AND (valid_to IS NULL OR valid_to >= ?) "
-        "ORDER BY file_path, (line_end - line_start) ASC, valid_from DESC "
+        "valid_from, valid_to, commit_sha, identity, lineage, source_digest "
+        "FROM nodes WHERE name = ? AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?) "
+        "ORDER BY file_path, line_start, uid "
         "LIMIT ?",
-        (name, datetime.now(timezone.utc).isoformat(), limit),
+        (name, now, now, limit),
     ).fetchall()
     return [_row_to_node(row) for row in rows]
 
 
 def query_nodes_at(conn: sqlite3.Connection, at: datetime, scope: str) -> list[CodeNode]:
     """Return nodes valid at a timestamp, filtered by file_path prefix."""
-    prefix = (scope or "").replace("\\", "/").rstrip("/")
+    prefix = normalize_location_path(scope).rstrip("/")
     sql = (
         "SELECT uid, kind, name, file_path, line_start, line_end, language, parent_uid, "
-        "valid_from, valid_to, commit_sha FROM nodes "
-        "WHERE valid_from <= ? AND (valid_to IS NULL OR valid_to >= ?) "
+        "valid_from, valid_to, commit_sha, identity, lineage, source_digest FROM nodes "
+        "WHERE valid_from <= ? AND (valid_to IS NULL OR valid_to > ?) "
     )
-    params: list[object] = [at.isoformat(), at.isoformat()]
+    params: list[object] = [_dt(at), _dt(at)]
     if prefix and prefix != ".":
-        sql += "AND (file_path = ? OR file_path LIKE ?) "
-        params.extend([prefix, prefix + "/%"])
+        sql += "AND (file_path = ? OR substr(file_path, 1, length(?)) = ?) "
+        params.extend([prefix, prefix + "/", prefix + "/"])
     sql += "ORDER BY file_path, line_start"
     return [_row_to_node(row) for row in conn.execute(sql, params).fetchall()]
 
@@ -449,25 +481,26 @@ def count_edges_at(conn: sqlite3.Connection, at: datetime, scope: str = "") -> i
 
     Scope filters edges by the source node's file_path prefix.
     """
-    prefix = (scope or "").replace("\\", "/").rstrip("/")
+    prefix = normalize_location_path(scope).rstrip("/")
     sql = """
     SELECT COUNT(*) FROM edges e
     WHERE EXISTS (
       SELECT 1 FROM nodes n_from
       WHERE n_from.uid = e.from_uid
         AND n_from.valid_from <= ?
-        AND (n_from.valid_to IS NULL OR n_from.valid_to >= ?)
+        AND (n_from.valid_to IS NULL OR n_from.valid_to > ?)
     ) AND EXISTS (
       SELECT 1 FROM nodes n_to
       WHERE n_to.uid = e.to_uid
         AND n_to.valid_from <= ?
-        AND (n_to.valid_to IS NULL OR n_to.valid_to >= ?)
-    )
+        AND (n_to.valid_to IS NULL OR n_to.valid_to > ?)
+    ) AND (e.valid_from IS NULL OR e.valid_from <= ?)
+      AND (e.valid_to IS NULL OR e.valid_to > ?)
     """
-    params: list[object] = [at.isoformat(), at.isoformat(), at.isoformat(), at.isoformat()]
+    params: list[object] = [_dt(at)] * 6
     if prefix and prefix != ".":
-        sql += " AND (e.file_path = ? OR e.file_path LIKE ?) "
-        params.extend([prefix, prefix + "/%"])
+        sql += " AND (e.file_path = ? OR substr(e.file_path, 1, length(?)) = ?)"
+        params.extend([prefix, prefix + "/", prefix + "/"])
     row = conn.execute(sql, params).fetchone()
     return int(row[0]) if row else 0
 
@@ -479,7 +512,7 @@ def list_edges_at(
 
     Each item: {"from_uid", "to_uid", "kind", "file_path", "line"}.
     """
-    prefix = (scope or "").replace("\\", "/").rstrip("/")
+    prefix = normalize_location_path(scope).rstrip("/")
     sql = """
     SELECT e.from_uid, e.to_uid, e.kind, e.file_path, e.line
     FROM edges e
@@ -487,22 +520,20 @@ def list_edges_at(
       SELECT 1 FROM nodes n_from
       WHERE n_from.uid = e.from_uid
         AND n_from.valid_from <= ?
-        AND (n_from.valid_to IS NULL OR n_from.valid_to >= ?)
+        AND (n_from.valid_to IS NULL OR n_from.valid_to > ?)
     ) AND EXISTS (
       SELECT 1 FROM nodes n_to
       WHERE n_to.uid = e.to_uid
         AND n_to.valid_from <= ?
-        AND (n_to.valid_to IS NULL OR n_to.valid_to >= ?)
-    )
+        AND (n_to.valid_to IS NULL OR n_to.valid_to > ?)
+    ) AND (e.valid_from IS NULL OR e.valid_from <= ?)
+      AND (e.valid_to IS NULL OR e.valid_to > ?)
     """
-    params: list[object] = [at.isoformat(), at.isoformat(), at.isoformat(), at.isoformat()]
+    params: list[object] = [_dt(at)] * 6
     if prefix and prefix != ".":
-        sql += (
-            " AND (e.file_path = ? OR e.file_path LIKE ? "
-            "OR e.from_uid LIKE ? OR e.to_uid LIKE ?) "
-        )
-        params.extend([prefix, prefix + "/%", prefix + "::%", prefix + "::%"])
-    sql += " LIMIT ?"
+        sql += " AND (e.file_path = ? OR substr(e.file_path, 1, length(?)) = ?)"
+        params.extend([prefix, prefix + "/", prefix + "/"])
+    sql += " ORDER BY e.file_path, e.line, e.from_uid, e.to_uid, e.kind LIMIT ?"
     params.append(limit)
     rows = conn.execute(sql, params).fetchall()
     return [
@@ -515,6 +546,59 @@ def list_edges_at(
         }
         for r in rows
     ]
+
+
+def scope_matches(path: str, scope: str) -> bool:
+    """A scope is an exact file or an ancestor directory."""
+    prefix = normalize_location_path(scope).rstrip("/")
+    return prefix in {"", "."} or path == prefix or path.startswith(prefix + "/")
+
+
+def scoped_decisions(
+    conn: sqlite3.Connection, scope: str = "", at: datetime | None = None
+) -> list[Decision]:
+    """Find decisions recorded in scope or linked to code in scope."""
+    linked = {
+        uid for uid, path in conn.execute(
+            "SELECT DISTINCT decision_uid, file_path FROM decision_code_links"
+        ) if scope_matches(path, scope)
+    } if scope else set()
+    cutoff = _dt(at)
+    return [
+        d for d in query_all_decisions(conn)
+        if (cutoff is None or (_dt(d.timestamp) or "") <= cutoff)
+        and (scope_matches(d.file_path, scope) or d.uid in linked)
+    ]
+
+
+def symbol_decisions(
+    conn: sqlite3.Connection, node: CodeNode, at: datetime
+) -> list[Decision]:
+    """Resolve links to this symbol lineage, never by reusing a historic line."""
+    rows = conn.execute(
+        "SELECT DISTINCT d.uid, d.content, d.reason, d.alternatives, d.status, d.source, "
+        "d.source_ref, d.timestamp, d.author, d.file_path, d.line, d.constraints, "
+        "d.confidence, d.category, d.tier FROM decisions d "
+        "JOIN decision_code_links l ON d.uid = l.decision_uid "
+        "LEFT JOIN nodes n ON l.node_uid = n.uid "
+        "WHERE (l.node_uid = ? OR (? <> '' AND n.lineage = ?)) "
+        "AND d.timestamp <= ? ORDER BY d.timestamp DESC, d.uid",
+        (node.uid, node.lineage, node.lineage, _dt(at)),
+    ).fetchall()
+    decisions = [_row_to_decision(row) for row in rows]
+    if node.commit_sha and not node.lineage:
+        # Legacy Git graphs used historical line coordinates to create their links.
+        decisions = [d for d in decisions if d.source.value == "adr"]
+    return decisions
+
+
+def get_index_state(conn: sqlite3.Connection) -> dict:
+    row = conn.execute("SELECT payload FROM index_state WHERE id = 1").fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def set_index_state(conn: sqlite3.Connection, state: dict) -> None:
+    conn.execute("INSERT OR REPLACE INTO index_state VALUES (1, ?)", (json.dumps(state),))
 
 
 def query_decisions_for_line(conn: sqlite3.Connection, file_path: str, line: int) -> list[Decision]:
@@ -568,9 +652,9 @@ def query_decisions_for_dir(
     rows = conn.execute(
         "SELECT uid, content, reason, alternatives, status, source, source_ref, timestamp, "
         "author, file_path, line, constraints, confidence, category, tier FROM decisions "
-        "WHERE file_path = ? OR file_path LIKE ? "
+        "WHERE file_path = ? OR substr(file_path, 1, length(?)) = ? "
         "ORDER BY timestamp DESC LIMIT ?",
-        (parent, parent + "/%", limit),
+        (parent, parent + "/", parent + "/", limit),
     ).fetchall()
     return [_row_to_decision(row) for row in rows]
 
@@ -667,7 +751,7 @@ def _row_to_decision(row: tuple) -> Decision:
         file_path=file_path or "",
         line=line,
         constraints=json.loads(constraints or "[]"),
-        confidence=float(confidence or 0.5),
+        confidence=float(confidence) if confidence is not None else 0.5,
         category=str(category or "design"),
         tier=DecisionTier(tier_val),
     )
@@ -676,6 +760,8 @@ def _row_to_decision(row: tuple) -> Decision:
 def insert_decision_links(
     conn: sqlite3.Connection,
     links: list[tuple[str, str, str, int]],
+    *,
+    commit: bool = True,
 ) -> None:
     """Insert (decision_uid, node_uid, file_path, line) rows.
 
@@ -699,7 +785,8 @@ def insert_decision_links(
         "VALUES (?, ?, ?, ?)",
         rows,
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def query_decisions_for_line_links(
@@ -746,7 +833,7 @@ def query_decisions_at(
 
     Uses decision.timestamp <= at_time (decisions are not retracted in MVP).
     """
-    prefix = (scope or "").replace("\\", "/").rstrip("/")
+    prefix = normalize_location_path(scope).rstrip("/")
     sql = (
         "SELECT uid, content, reason, alternatives, status, source, source_ref, timestamp, "
         "author, file_path, line, constraints, confidence, category, tier FROM decisions "
@@ -754,8 +841,8 @@ def query_decisions_at(
     )
     params: list[object] = [at_time.isoformat()]
     if prefix and prefix != ".":
-        sql += "AND (file_path = ? OR file_path LIKE ? OR file_path = '') "
-        params.extend([prefix, prefix + "/%"])
+        sql += "AND (file_path = ? OR substr(file_path, 1, length(?)) = ? OR file_path = '') "
+        params.extend([prefix, prefix + "/", prefix + "/"])
     sql += "ORDER BY timestamp ASC"
     return [_row_to_decision(row) for row in conn.execute(sql, params).fetchall()]
 

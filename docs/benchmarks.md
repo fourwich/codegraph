@@ -3,7 +3,7 @@
 Real-repo attempts first, then a synthetic scale test. Numbers come from
 `codegraph index` and in-process SQLite queries on this machine.
 
-## Real projects tried
+## Historical measurements on public projects
 
 | Project | Clone | Index | Nodes | Edges | Decisions | Notes |
 |---|---|---|---|---|---|---|
@@ -11,7 +11,7 @@ Real-repo attempts first, then a synthetic scale test. Numbers come from
 | pallets/flask | depth 300 | 200 commits / 36.5s | 7546 | 16557 | **54** (of 229 records) | Python; its `CHANGES.rst` only became readable after rst changelog support |
 | spf13/cobra | depth 300 | 200 commits / 37.6s | 5218 | 16259 | **20** (of 221 records) | Go; its `Command` type carries 62 methods, which checks the Go receiver hierarchy on a real repository |
 | google/gson | depth 300 | 200 commits / 37.6s | 8439 | 61905 | **33** (of 225 records) | Java; the largest edge count measured, and javadoc comments carry 10 of its decisions |
-| BurntSushi/ripgrep | depth 300 | 200 commits / 49.2s | 20883 | 90380 | **33** (of 232 records) | Rust; exercises the sixth parser, and its 121893 edges are the largest graph measured |
+| BurntSushi/ripgrep | depth 300 | 200 commits / 49.2s | 20883 | 90380 | **33** (of 232 records) | Rust; exercises the sixth parser, and the indexed graph contained 90,380 edges |
 | fmtlib/fmt | depth 300 | 200 commits / 51.7s | 24899 | 104335 | **55** (of 248 records) | C++; the first measured project for that parser, and the largest edge count after de-duplication |
 | expressjs/express | depth 200 | 200 commits / ~60s | 5920 | 1124 | **22** (of 242 records) | After the 2026 correctness + precision pass; see [case study](case-study.md) |
 | vitejs/vite | depth 300 | timeout | — | — | — | clone timed out |
@@ -23,7 +23,7 @@ bulk commit can remove hundreds of node versions. Compare two runs only when
 both numbers match. The `got` row was re-measured after the 2026 pass; the
 previously published "17208 nodes / 43380 edges / 14 decisions" came from before
 the decision tier model and before call edges resolved across files, which is why
-the decision count is now 36 rather than 14.
+the measured decision count increased after those changes.
 
 Express numbers from the 2026 pass: **5920 nodes / 1124 edges / 242 records**, of
 which **22 are decisions** and 220 are history events. The earlier
@@ -48,7 +48,12 @@ python scripts/eval_decision_precision.py <repo> --depth 200
 
 Note: Express uses a commit message style that predates conventional commits, so fewer decisions are extracted than in newer projects. The structural index (nodes/edges) is complete.
 
-## Synthetic repository
+## Reproducing current index performance
+
+Run `python benchmarks/bench_index.py --files 1000` to get JSON with fixed
+fixture revision IDs and timings for cold, unchanged, and edited Git indexes.
+
+## Historical synthetic measurement
 
 - 1000 Python files (5 functions each)
 - 500 TypeScript files (5 exported functions each)

@@ -13,7 +13,9 @@ See [Installation](./installation).
 ## First commands
 
 ```bash
+git clone https://github.com/fourwich/codegraph.git
+cd codegraph
 codegraph index . --depth 50
-codegraph why path/to/file.py:12
+codegraph why insert_nodes --explain
 codegraph graph --at 2026-09-23 --scope src
 ```

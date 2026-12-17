@@ -95,13 +95,19 @@ callee, only that definition is linked. Cross-file fan-out remains where nothing
 local matches, and that residual ambiguity is measured and documented rather than
 hidden ([extraction-recall](extraction-recall.md)).
 
-When no record is bound to a queried line, `why` does not simply stop: it reports
-the decisions bound to the whole file. A governed ADR therefore answers for the
-module docstring and the imports, not only for the functions it contains.
+A decision linked to a Git diff follows the symbol across line moves and
+implementation edits. If that symbol disappears, another declaration at the
+same line starts with its own evidence. File, commit, and directory matches
+appear as related context.
+
+The Git index starts with a complete tree at the oldest selected first-parent
+commit. It replays the subsequent revisions and keeps an incremental checkpoint
+in the same SQLite transaction as the graph. Rewrites or incompatible
+checkpoints trigger a rebuild. A new index upgrades legacy data when it runs.
 
 ---
 
-## Eight commands
+## Command reference
 
 `why`, `index`, `graph` and `decisions` accept `--json`; the shapes are a contract
 for the editor extension and scripts, documented in
@@ -117,6 +123,7 @@ for the editor extension and scripts, documented in
 | `codegraph export --for-ai` | Export AI agent context |
 | `codegraph serve` | Local web visualization |
 | `codegraph diff <from> <to>` | Decision changes between two versions |
+| `codegraph install-skills` | Install the coding-assistant skill |
 
 ---
 
@@ -146,7 +153,7 @@ Numbers below match a local run of `pytest -q` and `codegraph --help` on the sam
 | ✅ Done | Decision extraction from commits, ADRs, CHANGELOG, with a `decision` / `event` tier |
 | ✅ Done | ADR / CHANGELOG decisions bound to the code they declare with `governs:` |
 | ✅ Done | Real time-travel queries (`graph --at`) |
-| ✅ Done | 340 tests passing (`pytest -q`, over 80% coverage of `src/codegraph`) |
+| ✅ Done | 350 tests passing (`pytest -q`, over 80% coverage of `src/codegraph`) |
 | ✅ Done | Local web visualization (`codegraph serve`) |
 | ✅ Done | CLI output contract for editors: `--json` keeps stdout pure, `why` accepts absolute paths |
 | ✅ Done | VSCode extension + `why --json` (vsix installable) |

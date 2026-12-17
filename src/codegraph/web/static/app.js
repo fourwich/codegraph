@@ -11,11 +11,16 @@
     decisions: [],
     ticks: [],
     stats: null,
+    links: [],
+    selected: "",
   };
 
   let cy = null;
   let graphTimer = null;
   let scopeTimer = null;
+  let graphRequest = 0;
+  let detailRequest = 0;
+  let timelineRequest = 0;
 
   function $(id) {
     return document.getElementById(id);
@@ -54,9 +59,11 @@
   }
 
   async function loadTimeline() {
+    const request = ++timelineRequest;
     const scope = $("scope").value || ".";
     const data = await fetchJson("/api/timeline", { scope: scope });
-    const ticks = data.ticks && data.ticks.length ? data.ticks : [""];
+    if (request !== timelineRequest || scope !== ($("scope").value || ".")) return false;
+    const ticks = [...(data.ticks || []), ""];
     state.ticks = ticks;
     const slider = $("time");
     const max = Math.max(0, ticks.length - 1);
@@ -64,6 +71,7 @@
     slider.max = String(max);
     slider.value = String(max);
     $("time-label").textContent = currentDate() || "now";
+    return true;
   }
 
   function filteredNodes() {
@@ -89,8 +97,21 @@
   };
 
   function buildElements() {
-    const nodes = filteredNodes().slice(0, 250);
-    const decisions = filteredDecisions().slice(0, 40);
+    const needle = $("search").value.trim().toLowerCase();
+    const adjacent = new Set([state.selected]);
+    if ($("focus").checked && state.selected) {
+      [...state.edges, ...state.links.map(l => ({
+        from_uid: l.decision_uid, to_uid: l.node_uid,
+      }))].forEach(e => {
+        if (e.from_uid === state.selected) adjacent.add(e.to_uid);
+        if (e.to_uid === state.selected) adjacent.add(e.from_uid);
+      });
+    }
+    const focused = id => !$("focus").checked || !state.selected || adjacent.has(id);
+    const nodes = filteredNodes().filter(n => focused(n.uid) && (
+      !needle || n.name.toLowerCase().includes(needle) || n.file_path.toLowerCase().includes(needle)
+    )).slice(0, 250);
+    const decisions = filteredDecisions().filter(d => focused(d.uid)).slice(0, 40);
     const elements = [];
     const live = new Set(nodes.map((n) => n.uid));
     nodes.forEach((n) => {
@@ -140,6 +161,18 @@
           kind: e.kind || "uses",
         },
         classes: "edge " + (e.kind || "uses"),
+      });
+    });
+    const visibleDecisions = new Set(decisions.map(d => d.uid));
+    state.links.forEach(link => {
+      if (!live.has(link.node_uid) || !visibleDecisions.has(link.decision_uid)) return;
+      elements.push({
+        data: {
+          id: "decision:" + link.decision_uid + "->" + link.node_uid,
+          source: link.decision_uid,
+          target: link.node_uid,
+        },
+        classes: "edge governs",
       });
     });
     return elements;
@@ -213,6 +246,10 @@
           },
         },
         {
+          selector: "edge.governs",
+          style: { "line-color": "#ffb454", "target-arrow-color": "#ffb454" },
+        },
+        {
           selector: "edge.contains",
           style: {
             "line-color": "#7f8fa3",
@@ -223,9 +260,16 @@
       ],
       layout: LAYOUT_OPTS,
     });
-    cy.on("tap", "node", (evt) => showDetail(evt.target.data()));
+    cy.on("tap", "node", (evt) => {
+      state.selected = evt.target.id();
+      showDetail(evt.target.data());
+      if ($("focus").checked) refreshGraph();
+    });
     cy.on("tap", (evt) => {
-      if (evt.target === cy) clearDetail();
+      if (evt.target === cy) {
+        clearDetail();
+        if ($("focus").checked) refreshGraph();
+      }
     });
     return cy;
   }
@@ -237,30 +281,32 @@
     cy.layout(LAYOUT_OPTS).run();
     const stats = state.stats || {};
     const scope = $("scope").value || ".";
+    const decisions = cy.nodes(".decision").length;
     $("stats").textContent =
-      "scope " + scope +
-      " · nodes " + filteredNodes().length +
-      " · edges " + (state.edges ? state.edges.length : 0) +
-      " · decisions " + filteredDecisions().length +
-      (!state.decisions.length && Number(stats.nodes) > 0
-        ? " (none recorded in this scope)"
-        : "");
+      "Scope " + scope + " · visible / in scope · symbols " +
+      cy.nodes(".code").length + "/" + (stats.nodes || 0) +
+      " · code edges " + cy.edges().not(".governs").length + "/" + (stats.edges || 0) +
+      " · decisions " + decisions + "/" + (stats.decisions || 0);
   }
 
   async function loadGraph() {
-    const data = await fetchJson("/api/graph", {
-      at: currentDate(),
-      scope: $("scope").value || ".",
-    });
+    const request = ++graphRequest;
+    const at = currentDate();
+    const scope = $("scope").value || ".";
+    const data = await fetchJson("/api/graph", { at, scope });
+    if (request !== graphRequest || at !== currentDate() || scope !== ($("scope").value || ".")) return;
     state.nodes = data.nodes || [];
     state.edges = data.edges || [];
     state.decisions = data.decisions || [];
+    state.links = data.links || [];
     state.stats = data.stats || {};
+    clearDetail();
     refreshGraph();
   }
 
   function showDetail(data) {
     const body = $("detail-body");
+    const request = ++detailRequest;
     if (data.type === "code") {
       body.innerHTML =
         "<div class='card'><strong>CodeNode</strong><br/>" +
@@ -268,7 +314,9 @@
         escapeHtml(data.file_path) + ":" + data.line_start + "-" + data.line_end + "<br/>" +
         "commit " + escapeHtml((data.commit_sha || "").slice(0, 12)) +
         "</div>";
-      loadWhy(data.file_path, data.line_start);
+      loadWhy(data.file_path, data.line_start, request).catch(() => {
+        if (request === detailRequest) body.append("Could not load decision details.");
+      });
       return;
     }
     body.innerHTML =
@@ -279,29 +327,31 @@
       "</div>";
   }
 
-  async function loadWhy(file, line) {
-    const data = await fetchJson("/api/why", {
-      file: file,
-      line: line,
-      backend: state.backend,
-    });
+  async function loadWhy(file, line, request) {
+    const at = currentDate();
+    const data = await fetchJson("/api/why", { file, line, at });
+    if (request !== detailRequest || at !== currentDate()) return;
     const body = $("detail-body");
-    let html = body.innerHTML;
-    (data.decisions || []).slice(0, 3).forEach((d) => {
-      html +=
-        "<div class='card'><strong>Decision</strong><br/>" +
-        escapeHtml(d.content) + "<br/>" +
-        escapeHtml(d.reason || "") + "<br/>" +
-        escapeHtml(d.source_ref || "") + " · " + escapeHtml(d.status) +
-        "</div>";
-    });
-    if (!(data.decisions || []).length) {
-      html += "<p class='muted'>No decision record found</p>";
+    const direct = data.decisions || [];
+    const records = direct.length ? direct : data.related || [];
+    const label = direct.length ? "Direct evidence" : "Related " + data.binding + " context";
+    if (records.length) {
+      body.insertAdjacentHTML("beforeend", "<p class='muted'>" + escapeHtml(label) + "</p>");
     }
-    body.innerHTML = html;
+    records.slice(0, 5).forEach(d => {
+      body.insertAdjacentHTML("beforeend",
+        "<div class='card'><strong>" + escapeHtml(d.content) + "</strong><br/>" +
+        escapeHtml(d.reason || "") + "<br/>" +
+        escapeHtml(d.source_ref || "") + " · " + escapeHtml(d.status) + "</div>");
+    });
+    if (!records.length) {
+      body.insertAdjacentHTML("beforeend", "<p class='muted'>No decision record found</p>");
+    }
   }
 
   function clearDetail() {
+    state.selected = "";
+    detailRequest++;
     $("detail-body").innerHTML = "<div class='muted'>Select a node to view decisions.</div>";
   }
 
@@ -314,14 +364,13 @@
 
   function scheduleGraph() {
     clearTimeout(graphTimer);
-    graphTimer = setTimeout(loadGraph, 300);
+    graphTimer = setTimeout(() => loadGraph().catch(showError), 300);
   }
 
   function scheduleScope() {
     clearTimeout(scopeTimer);
-    scopeTimer = setTimeout(async () => {
-      await loadTimeline();
-      await loadGraph();
+    scopeTimer = setTimeout(() => {
+      loadTimeline().then(ready => ready ? loadGraph() : undefined).catch(showError);
     }, 500);
   }
 
@@ -334,10 +383,13 @@
       scheduleGraph();
     });
     $("scope").addEventListener("input", scheduleScope);
+    $("search").addEventListener("input", refreshGraph);
+    $("focus").addEventListener("change", refreshGraph);
     document.querySelectorAll(".kind, .status").forEach((el) => {
       el.addEventListener("change", refreshGraph);
     });
     document.addEventListener("keydown", (e) => {
+      if (e.target instanceof HTMLInputElement) return;
       if (e.key === "r" || e.key === "R") {
         if (cy) cy.layout(LAYOUT_OPTS).run();
       }
@@ -348,9 +400,9 @@
     });
   }
 
-  init().catch((err) => {
-    $("detail-body").textContent =
-      "Failed to load graph: " + err +
-      " — run `codegraph serve` and open the URL it prints (not file://).";
-  });
+  function showError(error) {
+    $("detail-body").textContent = "Failed to load graph: " + error;
+  }
+
+  init().catch(showError);
 })();

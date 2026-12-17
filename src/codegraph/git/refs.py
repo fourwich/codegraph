@@ -46,13 +46,12 @@ def resolve_ref(
             day = datetime.strptime(value, "%Y-%m-%d").date()
         except ValueError as exc:
             raise RefError(f"Invalid date '{value}'. Use YYYY-MM-DD") from exc
-        zone = tz or datetime.now().astimezone().tzinfo or timezone.utc
         best = None
         best_dt = None
         for commit in repo.iter_commits("HEAD"):
             ts = datetime.fromtimestamp(commit.committed_date, tz=timezone.utc)
-            if ts.astimezone(zone).date() == day:
-                if best_dt is None or ts >= best_dt:
+            if ts.astimezone(tz).date() == day:
+                if best_dt is None or ts > best_dt:
                     best = commit.hexsha
                     best_dt = ts
         if best is None or best_dt is None:
