@@ -8,9 +8,13 @@
  *   & $env:DSH_NODE_EXECUTABLE dsh-plugin/test-host.mjs
  * Optional env:
  *   CODEGRAPH_CLI   path to the codegraph executable (defaults to the repo venv, else `codegraph`)
- *   CODEGRAPH_ROOT  repository used for the `why` assertions (defaults to this repo)
+ *
+ * The `why` assertions run against a tiny git repository built in %TEMP% and
+ * indexed by the CLI under test, so the test does not depend on this
+ * repository's own source layout or on a pre-existing `.codegraph/graph.db`.
  */
 
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -20,7 +24,6 @@ const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '..')
 const venvCli = join(repoRoot, '.venv', 'Scripts', 'codegraph.exe')
 const cliPath = process.env.CODEGRAPH_CLI || (existsSync(venvCli) ? venvCli : 'codegraph')
-const whyRoot = process.env.CODEGRAPH_ROOT ? resolve(process.env.CODEGRAPH_ROOT) : repoRoot
 
 let failures = 0
 function check(condition, label, detail) {
@@ -112,32 +115,82 @@ check(why?.isConcurrencySafe === undefined || why.isConcurrencySafe({}) === fals
 
 const signal = () => new AbortController().signal
 const lines = []
+const tempDirs = []
+function tempDir(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+// --- fixture: a throwaway git repository with one reasoned commit ------------
+
+const whyRoot = tempDir('cg-fixture-')
+const storeSource = [
+  'def open_store(path):',
+  '    """Open the SQLite store."""',
+  '    return sqlite3.connect(path)',
+  '',
+  'def close_store(conn):',
+  '    """Close it."""',
+  '    conn.close()',
+  '',
+].join('\n')
+const adrSource = [
+  '# ADR 001: Use SQLite',
+  '',
+  '## Decision',
+  '',
+  'Use SQLite as the store because it needs no server.',
+  '',
+  '## Alternatives',
+  '',
+  '- Dgraph: rejected because it requires Docker.',
+  '',
+].join('\n')
+mkdirSync(join(whyRoot, 'src'), { recursive: true })
+mkdirSync(join(whyRoot, 'docs', 'adr'), { recursive: true })
+writeFileSync(join(whyRoot, 'src', 'store.py'), storeSource)
+writeFileSync(join(whyRoot, 'docs', 'adr', '001-sqlite.md'), adrSource)
+const git = args => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', ...args], {
+  cwd: whyRoot,
+  stdio: ['ignore', 'pipe', 'pipe'],
+  windowsHide: true,
+}).toString('utf8').trim()
+git(['init', '-q', '-b', 'main'])
+git(['add', '-A'])
+git(['commit', '-q', '-m', 'feat: add the store because setup must stay offline'])
+
+// Index the fixture through the plugin's own codegraph_index tool: this proves
+// the tool really writes a graph the CLI can then read back.
+const fixtureIndexed = await index.execute({ root: whyRoot, depth: 10 }, { signal: signal() })
+check(fixtureIndexed.nodes >= 2 && fixtureIndexed.decisions >= 1, 'codegraph_index indexes the fixture repository and extracts decisions', JSON.stringify(fixtureIndexed))
+check(existsSync(fixtureIndexed.database), 'codegraph_index reports an existing database')
 
 // --- why: a bound line, the main path --------------------------------------
 
-const bound = await why.execute({ location: 'src/codegraph/storage.py:200', root: whyRoot }, { signal: signal() })
+const bound = await why.execute({ location: 'src/store.py:1', root: whyRoot }, { signal: signal() })
 check(bound.found === true && bound.binding === 'line', 'why(path:line) finds a line-bound decision', `${bound.found}/${bound.binding}`)
-check(bound.node?.name === 'replace_graph_rows' && bound.node?.file === 'src/codegraph/storage.py' && bound.node?.start === 192,
+check(bound.node?.name === 'open_store' && bound.node?.file === 'src/store.py' && bound.node?.start === 1,
   'why returns the enclosing node', JSON.stringify(bound.node))
-check(bound.decisions?.[0]?.content?.includes('SQLite') && bound.decisions[0]?.source === 'adr',
-  'why returns the ADR decision', JSON.stringify(bound.decisions?.[0]?.content))
-check(bound.decisions[0]?.alternatives?.length >= 2 && bound.decisions[0]?.sourceRef === 'ADR 001-use-sqlite-default',
-  'why keeps alternatives and sourceRef')
+check(bound.decisions?.[0]?.content?.includes('store') && bound.decisions[0]?.source === 'commit',
+  'why returns the commit decision', JSON.stringify(bound.decisions?.[0]?.content))
+check(bound.decisions[0]?.reason?.includes('setup must stay offline'),
+  'why keeps the stated reason', JSON.stringify(bound.decisions?.[0]?.reason))
 const rendered = why.output.render({}, bound)[0]
-check(rendered?.type === 'text' && rendered.text.includes('function replace_graph_rows') && rendered.text.includes('source: adr'),
+check(rendered?.type === 'text' && rendered.text.includes('function open_store') && rendered.text.includes('source: commit'),
   'render includes node header and provenance')
 lines.push(rendered.text.split('\n')[0])
 check(!rendered.text.includes('nearby records are context'), 'line-bound render does not claim fallback context')
 
 // --- why: symbol lookup and Session working directory ------------------------
 
-const bySymbol = await why.execute({ location: 'replace_graph_rows' }, { signal: signal(), agent: { cwd: whyRoot } })
-check(bySymbol.found === true && bySymbol.binding === 'line' && bySymbol.node?.name === 'replace_graph_rows',
+const bySymbol = await why.execute({ location: 'open_store' }, { signal: signal(), agent: { cwd: whyRoot } })
+check(bySymbol.found === true && bySymbol.binding === 'line' && bySymbol.node?.name === 'open_store',
   'why(symbol) resolves through the Session working directory', `${bySymbol.found}/${bySymbol.binding}/${bySymbol.node?.name}`)
 
 // --- why: file-level fallback is labelled as context -------------------------
 
-const nearby = await why.execute({ location: 'src/codegraph/storage.py:1', root: whyRoot }, { signal: signal() })
+const nearby = await why.execute({ location: 'src/store.py:4', root: whyRoot }, { signal: signal() })
 check(nearby.found === true && nearby.binding !== 'line', 'why(unbound line) falls back to nearby records', `${nearby.found}/${nearby.binding}`)
 const nearbyText = why.output.render({}, nearby)[0].text
 check(nearbyText.includes('nearby records are context, not a line-level decision'), 'fallback render clearly labels records as context')
@@ -152,7 +205,7 @@ try {
 }
 check(typeof badLocation === 'string' && badLocation.includes('zzz_no_such_symbol'), 'unknown location surfaces the CLI diagnostic', badLocation?.slice(0, 120))
 
-const unindexedDir = mkdtempSync(join(tmpdir(), 'cg-noidx-'))
+const unindexedDir = tempDir('cg-noidx-')
 writeFileSync(join(unindexedDir, 'a.py'), 'x = 1\n')
 let noIndex = null
 try {
@@ -163,9 +216,9 @@ try {
 check(typeof noIndex === 'string' && /not indexed/i.test(noIndex) && noIndex.includes('codegraph_index'),
   'unindexed repository error names codegraph_index', noIndex?.slice(0, 140))
 
-// --- index: real run against a throwaway repository --------------------------
+// --- index: a plain directory without git history -----------------------------
 
-const indexDir = mkdtempSync(join(tmpdir(), 'cg-index-'))
+const indexDir = tempDir('cg-index-')
 writeFileSync(join(indexDir, 'sample.py'), 'def greet(name):\n    """Say hello."""\n    return f"hi {name}"\n')
 const indexed = await index.execute({ root: indexDir, depth: 5 }, { signal: signal() })
 check(Number.isInteger(indexed.nodes) && indexed.nodes >= 1, 'index parses the sample repository', JSON.stringify(indexed))
@@ -177,7 +230,18 @@ check(index.output.render({}, indexed)[0].text.includes('Indexed:'), 'index rend
 for (const { dispose } of [...cleanups].reverse()) dispose()
 check(registered.size === 0, 'disposers remove every registered tool')
 
-for (const dir of [unindexedDir, indexDir]) rmSync(dir, { recursive: true, force: true })
+for (const dir of tempDirs) {
+  try {
+    // Git marks its object files read-only; on Windows a recursive remove of
+    // the fixture's .git directory fails until the attribute is cleared.
+    if (process.platform === 'win32') {
+      execFileSync('attrib', ['-R', join(dir, '*'), '/S', '/D'], { stdio: 'ignore', windowsHide: true })
+    }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  } catch {
+    console.warn(`  note: could not remove temp fixture ${dir}; it can be deleted manually`)
+  }
+}
 
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`)

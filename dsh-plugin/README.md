@@ -199,10 +199,12 @@ $env:ELECTRON_RUN_AS_NODE = '1'
 & $env:DSH_NODE_EXECUTABLE dsh-plugin/test-host.mjs
 ```
 
-`test-host.mjs` runs `codegraph_index` against a throwaway directory in `%TEMP%` so the
-workspace's own `.codegraph/graph.db` is not rewritten. Set `CODEGRAPH_CLI` to override
-the CLI path, or `CODEGRAPH_ROOT` to run the `why` assertions against another indexed
-repository.
+`test-host.mjs` builds a tiny git repository in `%TEMP%` (a Python file, an ADR,
+and one commit whose message states a reason), indexes it through the plugin's
+own `codegraph_index` tool, and queries it with `codegraph_why` — so it needs no
+pre-existing graph and does not rewrite the workspace's `.codegraph/graph.db`.
+Set `CODEGRAPH_CLI` to override the CLI path. On Windows the script clears the
+read-only attribute from the fixture's `.git` objects before removing it.
 
 ## Honest limitations
 
