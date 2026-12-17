@@ -1,215 +1,235 @@
 # CodeGraph for DeepSeek Harness
 
-A DSH plugin that puts "why is this line written this way?" where you already are.
-Four ways in, from most to least direct:
+A DSH plugin that puts “why is this line written this way?” where you already are.
 
-| Entry | When |
-|---|---|
-| **Right-click a code block** | The code is on screen. Opens a menu with "Ask why this code is written this way". |
-| **`/why` in the composer** | The line is not on screen yet; inserts a `path:line` template. |
-| `codegraph_why` tool | The agent decides to check before editing unfamiliar code. |
-| A prompt section | Tells the agent that asking is expected, so the tool is not left unused. |
+`git blame` tells you **who** changed a line. CodeGraph tells you **why** the line is
+written that way — from the record the project itself wrote down: an ADR, a changelog
+entry, or a commit body that states a reason or a rejected alternative.
 
-The last two are backed by the [codegraph](https://pypi.org/project/codegraphx/) CLI:
+## What it adds
 
-| Tool | Answers |
-|---|---|
-| `codegraph_index` | Index a repository: parse the code, walk its git history, store the graph in `<root>/.codegraph/graph.db`. |
-| `codegraph_why` | Given `path:line`, return the decision bound to that line, or the decisions governing the file when nothing is bound to the exact line. |
+| Piece | Where | What it does |
+|---|---|---|
+| `codegraph_index` tool | Agent tool registry | Indexes a repository: parses the code with tree-sitter, walks its git history, writes `<root>/.codegraph/graph.db`. |
+| `codegraph_why` tool | Agent tool registry | Given `path:line` or an exact symbol name, returns the decision bound to that line, or the nearby records governing the file / commit / directory when nothing is bound to the exact line. |
+| `codegraph:why-hint` prompt section | System prompt (order 2200, with the other code-intelligence guidance) | Tells the agent when to reach for `codegraph_why` instead of guessing, and to report “no record” honestly. |
+| **Why?** button | Chat code fences (`conversation.chat.markdown.fence`, HOC layer at order 1000) | Copies a ready-to-send question with the fenced code and a pointer to `codegraph_why` to the clipboard. Click, then paste into the composer. |
 
-`git blame` says who changed a line. `codegraph_why` says why the line is written
-that way, from the record the project itself wrote down — an ADR, a changelog entry,
-or a commit body that states a reason or a rejected alternative.
+The **Why?** button is withheld while a fence is still streaming, and is not added to
+`math`, `diff`, or `patch` fences or to empty fences. It uses only live `--dsw-alias-*`
+theme tokens and follows the active DSH locale (English / Chinese), with English
+fallback when no locale service is present.
 
-## Prerequisite
+It replaces the older right-click menu and `/why` composer entry from v1.1, which were
+removed upstream before this release; the README is no longer describing those.
+
+## Requirements
+
+- DeepSeek Harness **0.3.0-rc.3 or newer within 0.3.x** (`engines.dsh: ^0.3.0-rc.3`).
+- The [codegraph](https://pypi.org/project/codegraphx/) CLI:
 
 ```bash
 pip install codegraphx
 ```
 
-The CLI must be on `PATH`, or set `cliPath` in the plugin's configuration to its
-full path.
+The CLI must be on `PATH`, or set `cliPath` in the plugin's configuration to its full
+path. This checkout ships a working configuration pointing at
+`D:/CodeGraph/.venv/Scripts/codegraph.exe` (CLI v0.2.2).
 
-## Install
+## Usage
 
-DSH Desktop manages its profile itself, so installation has two parts.
+The agent indexes once per repository, then asks per line:
 
-**1. Make the package a real dependency of the profile.** Copy this directory
-somewhere stable, then from the profile directory:
+```
+> why does storage.py:200 open a SQLite connection here?
 
-```powershell
-cd $env:DSH_PROFILE_DIR
-# add to package.json dependencies:
-#   "dsh-codegraph": "file:D:/path/to/this/directory"
-node <pnpm.mjs> install
+codegraph_index { root: "D:/repo" }
+codegraph_why   { location: "src/codegraph/storage.py:200" }
+codegraph_why   { location: "replace_graph_rows" }
 ```
 
-**2. Declare the plugin row.** In `$env:DSH_PROFILE_DIR/cordis.patch.yml`:
+A card looks like this:
+
+```
+function replace_graph_rows — src/codegraph/storage.py:192-210
+1. Use SQLite (stdlib `sqlite3`) as the store under `.codegraph/graph.db`.
+   reason: CodeGraph needs a local store for CodeNodes and Edges during the MVP. ...
+   rejected: Dgraph first (rejected for MVP: requires Docker and ops setup). | In-memory only (...)
+   source: adr · ADR 001-use-sqlite-default · accepted · 2026-10-03
+```
+
+`codegraph_why` parameters:
+
+| Name | Required | Meaning |
+|---|---|---|
+| `location` | yes | `path:line` (absolute or relative to the repository root), or an exact symbol name. |
+| `root` | no | Repository root to search. Defaults to the **Session working directory** (`workingDirectory.ensure(agent)`), so a Session opened on another project queries that project without extra arguments. |
+
+When the exact line has no bound record, the CLI falls back to file / commit / directory
+records; the tool labels those as nearby context in its rendered text and keeps the
+CLI's `binding` value (`file`, `commit`, `dir`, `none`). An unindexed repository and an
+unknown location are reported as errors that name the fix, never as invented records.
+
+`codegraph_index` parameters:
+
+| Name | Required | Meaning |
+|---|---|---|
+| `root` | yes | Repository root to index. Relative paths resolve against the Session working directory. |
+| `depth` | no | How many commits of history to read. Defaults to `50` here; the CLI default is `100`. |
+
+## Installation (DSH 0.3)
+
+Let the plugin manager install the directory; do not hand-edit the profile:
+
+```
+plugin_manager install_bundle  D:\CodeGraph\dsh-plugin
+```
+
+That produced a `link:` dependency in the profile
+(`"dsh-codegraph": "link:D:/CodeGraph/dsh-plugin"`), so this checkout is the live plugin
+source. A bundle row `include:dsh-codegraph` is inserted from the package's own
+`cordis.patch.yml`:
 
 ```yaml
-- id: dsh-codegraph
-  name: dsh-codegraph
-  config:
-    cliPath: "D:/path/to/codegraph.exe"
-    timeoutMs: 120000
+- insert:
+    - id: dsh-codegraph
+      name: 'dsh-codegraph'
+      config:
+        cliPath: 'D:/CodeGraph/.venv/Scripts/codegraph.exe'
+        timeoutMs: 120000
 ```
 
-Restart DSH.
-
-## Why the install is awkward
-
-Four things about DSH plugin loading cost real time to discover; they are recorded
-here so the next person does not repeat it.
-
-**A package in `node_modules` is not an installed package.** Copying a directory
-there does nothing. The Loader resolves a row's `name` against the profile's
-dependency tree, so the package must be in `dependencies` and installed by pnpm.
-`pnpm install --force` will not refresh a `file:` dependency whose source changed —
-delete `node_modules/<name>` first.
-
-**The bundle patch and the profile patch must not declare the same id.** This plugin
-ships `cordis.patch.yml` with `dsh.bundle.patch` in `package.json`, which the Loader
-reads as a bundle. Declaring the same `- id:` in the profile's own patch as well
-produces a conflict, and the row silently disappears. Use one or the other.
-
-**`Config` must be a schemastery schema.** A plain object throws
-`Cannot read properties of undefined (reading 'validate')` at activation.
-
-**`apply` must be synchronous.** An `await` inside it can land the registration after
-the registry has settled the context it needs.
-
-## Why the tools register twice
-
-`apply` registers the tools globally **and** on each agent's own scope, through an
-`agent/created` listener.
-
-The second registration is not `agent.ctx.tools.register()`. That call looks
-agent-local and is not: `ToolRuntime.register()` runs
-`this.layers.effect(this.ctx, …)`, reading the scope from the **service's own**
-context, and `ScopedLayers.effect` treats an untagged context as the global layer.
-`agent.ctx` carries no scope tag, so the tool lands in the global layer either way.
-
-Reaching one agent needs a context tagged with that agent, which
-`createScope(agent.ctx, agent)` produces:
-
-```js
-const { createScope } = require('@deepseek-ai/dsh-scope')
-
-ctx.on('agent/created', ({ agent }) => {
-  const scope = createScope(agent.ctx, agent)   // tagged with this agent
-  for (const tool of buildTools()) scope.ctx.tools.register(tool)
-  // keep scope.dispose for teardown
-})
-```
-
-A global registration covers agents whose tool list comes from the deployment. A
-preset agent (`~/.dsh/.agent-presets/<name>/agent.cordis.yml`) declares its own tool
-rows — `tool-bash`, `tool-fs`, … — and resolves tools against its own scope chain,
-where a global-only registration stays invisible. The tagged registration covers
-presets without editing any preset file, which is what makes this portable.
-
-Set `registerPerAgent: false` to turn the second registration off.
-
-The activation log records which path ran:
-
-```
-agent-tools-registered id=session-… scoped=yes visible=codegraph_why,codegraph_index
-```
-
-`scoped=yes` means a tagged context was used. `scoped=no` means the scope package was
-unavailable and the registration fell back to global.
-
-## The client half
-
-`client.js` adds two composer affordances, and is **not** an ES module. The browser
-loads it through a factory that injects `require`, so a static `import react from
-'react'` fails at runtime — the host supplies React, not `node_modules`:
-
-```js
-window.__ModuleLoader__.load({
-  id: `dsh-codegraph`,
-  factory: require => {
-    const react = require('react')
-    exports.apply = apply
-    exports.inject = inject
-    return module.exports
-  },
-})
-```
-
-**A right-click entry on every code block.** The `conversation.chat.markdown.fence`
-slot is declared `kind: 'hoc'`, so a contribution receives the default renderer as
-`children` and wraps it. Wrapping rather than re-implementing keeps syntax
-highlighting and streaming behaviour intact. The wrapper reads `useContextMenu` from
-the slot props and spreads `getTriggerProps(target)` onto a `div`.
-
-**A `/why` slash entry** for a line that is not on screen, via
-`inputTriggers.registerSource`.
-
-### The menu kind is new, and that is allowed
-
-DSH ships `file`, `image`, `directory`, `url`, `workspace`, and `tab` — no `code` or
-`selection`. A menu target kind is a plain string: the registry publishes a kind
-automatically when the first provider registers for it, so the wrapper and its rows
-agree on `codegraph-code` without a separate declaration step.
-
-### What could not be done
-
-Selecting text inside a code block and asking about that selection has no extension
-point in this DSH version. The fence slot exposes the fence's `code` and `lang`, not
-the user's selection, so the entry acts on the whole block. That is a limitation of
-the host, not of this plugin.
-
-### Verifying the client half without a browser
-
-A browser module cannot write files, so the Host `%TEMP%` trace cannot see it.
-Instead `apply()` sets a DOM marker, readable in DevTools:
-
-```js
-document.documentElement.dataset.codegraph           // "applied"
-document.documentElement.dataset.codegraphServices   // "contextMenus,inputTriggers,slots"
-```
-
-`undefined` means the bundle never ran — a `dsh.client` or linking problem, not a
-logic problem.
-
-## Configuration
+Configuration (validated by schemastery, defaults shown):
 
 | Key | Default | Meaning |
 |---|---|---|
 | `cliPath` | `codegraph` | Executable name or absolute path of the CLI. |
-| `timeoutMs` | `120000` | How long one CLI call may run. |
-| `registerPerAgent` | `true` | Also register on each agent's scope, for preset-based agents. |
+| `timeoutMs` | `120000` | How long one CLI call may run before it is killed. |
 
-## Limitations
+### Dependencies
 
-- **A record exists only if the project wrote one.** CodeGraph never invents a reason.
-  When a project recorded none, `codegraph_why` reports `found: false`.
-- **Not every line is reachable.** Measured across seven real repositories, 12–40% of
-  sampled locations returned a line-level card. A changelog decision links to one
-  specific line, not to every line it influenced; the file-level fallback covers part
-  of the gap.
-- **Shallow clones carry only recent history**, so older decisions will not be found.
-  `depth` controls how far back indexing reads.
-- **A root-level file gets no directory fallback.** The repository root is not a
-  subject area, so `why LICENSE:1` reports no record rather than returning every
-  root-level decision.
+`index.js` imports `@deepseek-ai/schemastery` for the config schema. Because pnpm links
+this directory rather than copying it, the dependency is installed here:
+
+```powershell
+cd D:\CodeGraph\dsh-plugin
+node <pnpm>\bin\pnpm.cjs install --ignore-scripts
+```
+
+`pnpm-lock.yaml` pins `@deepseek-ai/schemastery@3.19.0` (plus `cosmokit` and
+`@standard-schema/spec`). If `node_modules` is removed, run the command above again
+before reloading the plugin. Everything else — `@deepseek-ai/dsh-tools`,
+`defineTool`, the tool registry, system prompt, working directory, and the client's
+React/slots/locale services — is provided by the running Harness and resolved at
+runtime; nothing else is bundled.
+
+## How it works on DSH 0.3
+
+**Host (`index.js`, ESM).**
+
+- `inject = ['tools', 'systemPrompt', 'workingDirectory']`; `apply(ctx, config)` is
+  synchronous.
+- `defineTool` is resolved synchronously from the running installation through
+  `DSH_INSTALL_DIR` (falling back to the host's `@deepseek-ai/dsh-tools`), so the tool
+  contract always matches the host version. Each tool declares a strict JSON-Schema
+  output plus a `render(args, value)` function, and a `presentCall` for the generic
+  card (`read` for why, `other` for index).
+- Tools are registered once, from the plugin's own fiber. In DSH 0.3 `agent.ctx` is
+  already scoped to its agent, and unscoped registrations reach every Agent whose native
+  root inherits them. The v1.1 double registration (`createScope(agent.ctx, agent)` on
+  `agent/created`) is gone: it was written for the pre-0.3 unscoped `agent.ctx`, and
+  duplicate names in one scope are ambiguous. A preset that installs an explicit
+  `allow` list (the shipped `chat` preset admits only `web_search`/`web_fetch`) keeps
+  its own restriction; the plugin does not override a deployment's tool policy.
+- Every registration goes through `ctx.effect`, so HMR unload/reload removes both tools
+  and the prompt section cleanly.
+- CLI calls pass `exec.signal` for cancellation, `maxBuffer` 8 MiB, `windowsHide`, and a
+  timeout. Exit code `1` from `why` means “no record” and is parsed as an empty answer;
+  other non-zero exits surface stderr.
+
+**Client (`client.js`, classic script wrapped in `window.__ModuleLoader__.load`).**
+
+- `dsh.client: { platform: 'web' }`, exports `./client`. The module declares
+  `inject = ['slots', 'locale']` and `apply(ctx)`.
+- Registers the `dsh-codegraph` locale namespace (`en`, `zh`) through `ctx.locale.register`
+  inside `ctx.effect`, then adds a `kind: 'hoc'` layer to
+  `conversation.chat.markdown.fence` with `locale: 'dsh-codegraph'`, so the host passes
+  the bound `t` function as a prop. The layer renders the host's `children` exactly
+  once and adds a compact button above the fence.
+- React is taken from the shell's module table (`require('react')`, accepting either
+  the module itself or its `default` export).
 
 ## Verifying an install
 
-The plugin appends one line per activation step to
-`%TEMP%\codegraph-plugin-load.log` (or `$TMPDIR`):
+The Host appends one line per activation step to `%TEMP%\codegraph-plugin-load.log`:
 
 ```
 module-evaluated
 apply-entered
 define-tool-loaded
-global-tools-registered
+tool-registered codegraph_why
+tool-registered codegraph_index
+prompt-section-registered
 tools-registered
-agent-tools-registered
 ```
 
-A missing file means the module was never imported — a resolution problem, not a
-logic problem. `tools-registered` without `agent-tools-registered` means the agent
-event never fired. This distinction is otherwise invisible: a plugin can be
-installed, listed, report success, and still never run.
+A missing file means the module was never imported — a resolution problem. `apply-entered`
+without `tool-registered` means registration threw. On a live profile:
+
+- `cordis_inspect` → `Config.listConfigs { name: "dsh-codegraph" }` should report
+  `status: "schema"` (not `"inactive"`).
+- `cordis_inspect` → `Tool.listTools` should include `codegraph_why` and `codegraph_index`.
+- `cordis_inspect` → client `Slots.listSubTree` for `conversation.chat.markdown.fence`
+  should list an active occupant `codegraph.why-fence` at order `1000`.
+- `plugin_manager list_bundles` should show `dsh-codegraph` v1.2.0 with no `error`.
+
+If the plugin was installed while its dependency was still missing, the manager reports
+the entry as failed; install dependencies in the plugin directory and call
+`plugin_manager set_plugin { target: "include:dsh-codegraph", enabled: true }` to
+reconcile and activate it.
+
+## Tests
+
+```powershell
+# Client: loads the bundle the way the browser does and drives the fence layer.
+node dsh-plugin/test-client.mjs
+
+# Host: uses the running DSH's own defineTool and the real codegraph CLI.
+$env:ELECTRON_RUN_AS_NODE = '1'
+& $env:DSH_NODE_EXECUTABLE dsh-plugin/test-host.mjs
+```
+
+`test-host.mjs` runs `codegraph_index` against a throwaway directory in `%TEMP%` so the
+workspace's own `.codegraph/graph.db` is not rewritten. Set `CODEGRAPH_CLI` to override
+the CLI path, or `CODEGRAPH_ROOT` to run the `why` assertions against another indexed
+repository.
+
+## Honest limitations
+
+- **A record exists only if the project wrote one.** CodeGraph never invents a reason.
+  When a project records none, `codegraph_why` returns `found: false`, and the prompt
+  tells the agent to say so.
+- **Not every line is reachable.** Measured across seven real repositories, 12–40% of
+  sampled locations returned a line-level card. A changelog decision links to one
+  specific line, not to every line it influenced. The file-level fallback covers part of
+  the gap, and the tool labels it as context rather than a line-level decision.
+- **Local only.** The tools read a local SQLite file; nothing leaves the machine and no
+  network call is made.
+- **Indexing reads git history.** A shallow clone carries only recent commits, so older
+  decisions will not be found. `depth` controls how far back it reads.
+- **A root-level file gets no directory fallback.** The repository root is not a subject
+  area, so `why LICENSE:1` reports no record rather than returning every root-level
+  decision.
+- **The button copies; it does not send.** DSH publishes no slot API to write into the
+  composer, so the flow is copy → paste → send. The prompt asks the agent to locate the
+  code's `path:line` itself, because a rendered fence carries only language and code,
+  not its source file.
+- **Live reload works, with one caveat.** After the Host reconciled the bundle row, both
+  tools and the prompt hint were live in the already-open session, and the client layer
+  appeared in the open page without a restart (verified through the registry and a real
+  tool call). A page that was never reloaded since the bundle first appeared still
+  needs a normal refresh to pick up the client half.
+
+See [docs/DETAIL.md](docs/DETAIL.md) for the tool contract, and
+[the project page](https://fourwich.github.io/codegraph/) for the measured numbers on
+real repositories.

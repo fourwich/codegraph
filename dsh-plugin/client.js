@@ -5,55 +5,119 @@ window.__ModuleLoader__.load({
     var exports = module.exports;
     Object.defineProperty(exports, Symbol.toStringTag, { value: `Module` });
 
-    const react = require(`react`);
+    // The shell supplies React from its module table; some builds expose it as
+    // the module itself, others under `default`.
+    const reactSeed = require(`react`);
+    const react = reactSeed?.default ?? reactSeed;
 
-    /** The question the button puts on the clipboard. */
-    function whyQuestion(code) {
+    /** Slot name the chat view declares for code fences. */
+    const SLOT = `conversation.chat.markdown.fence`;
+    /** Locale namespace owned by this plugin. */
+    const NS = `dsh-codegraph`;
+
+    /** Dictionaries for the two locales the shell ships; unknown locales fall back to English. */
+    const MESSAGES = {
+      en: {
+        'why.label': `Why?`,
+        'why.title': `Copy a question asking why this code is written this way`,
+        'why.copied': `Copied — paste it into the chat input`,
+        'why.failed': `Copy failed — select the code and press Ctrl+C`,
+      },
+      zh: {
+        'why.label': `为什么这样写？`,
+        'why.title': `复制一个提问：这段代码为什么这样写`,
+        'why.copied': `已复制 — 粘贴到输入框发送`,
+        'why.failed': `复制失败 — 手动选中代码 Ctrl+C`,
+      },
+    };
+
+    /** Fallback used when no locale service is installed (degraded hosts, tests). */
+    function fallbackText(key) {
+      return MESSAGES.en[key] ?? key;
+    }
+
+    /**
+     * The question the button puts on the clipboard.
+     *
+     * Fences carry code, not a file path, so the prompt asks the agent to locate
+     * the code's `path:line` itself and to report a missing record honestly.
+     */
+    function whyQuestion(code, lang) {
       const text = typeof code === `string` ? code : ``;
       const lines = text === `` ? 0 : text.split(`\n`).length;
-      const subject = lines > 1 ? `block of code` : `line`;
+      const kind = typeof lang === `string` && lang.length > 0 ? `${lang} ` : ``;
+      const subject = lines > 1 ? `${kind}code block (${lines} lines)` : `${kind}line`;
       const body = text === `` ? `` : `\n\n\`\`\`\n${text}\n\`\`\`\n`;
       return (
-        `Why is this ${subject} written this way?`
-        + `${body}\nUse codegraph_why with the path:line, and show the decision card.`
+        `Why is this ${subject} written this way?${body}\n`
+        + `Use the codegraph_why tool to find the decision record for this code `
+        + `(locate its path:line in the repository first if needed). `
+        + `Show the decision card; if the project recorded no rationale, say so instead of guessing.`
       );
     }
 
     /**
-     * Wrap a rendered code fence with a copy-the-question button.
+     * Wrap a rendered code fence with a small copy-the-question button.
      *
      * A `kind: 'hoc'` contribution is an ordinary component: the renderer calls it
-     * with the default renderer in `children`, so this wraps that child rather than
-     * re-implementing the fence.
+     * with the next inner layer (or the default renderer) in `children`, so this
+     * wraps that child rather than re-implementing the fence. Syntax highlighting
+     * and streaming stay with the host.
      *
-     * The button copies instead of sending because DSH publishes no way to write into
-     * the composer from a slot — the `setDraft` occurrences inside other plugins are
-     * their own React state, not a service. Copy plus a clear prompt is the honest
-     * ceiling for this surface.
+     * While a fence is still streaming its text is incomplete, so the button is
+     * withheld until the block is final. Math and diff/patch fences are not source
+     * code and keep their native rendering untouched.
      */
     function CodeFenceLayer(props) {
-      const { code, children } = props;
+      const { code, lang, streaming, children, t } = props;
       const [notice, setNotice] = react.useState(null);
       const [hover, setHover] = react.useState(false);
+      const timer = react.useRef(null);
+
+      react.useEffect(
+        () => () => {
+          if (timer.current !== null) clearTimeout(timer.current);
+        },
+        [],
+      );
+
+      const tr = react.useCallback(
+        key => (typeof t === `function` ? t(key) : fallbackText(key)),
+        [t],
+      );
+
+      const text = typeof code === `string` ? code : ``;
+      const isSource = lang !== `math` && lang !== `diff` && lang !== `patch`;
+      const visible = isSource && streaming !== true && text.trim().length > 0;
 
       const onClick = react.useCallback(
         async event => {
           event.preventDefault();
           event.stopPropagation();
           try {
-            await navigator.clipboard.writeText(whyQuestion(code));
-            setNotice(`已复制 — 粘贴到输入框发送`);
+            if (!navigator.clipboard || typeof navigator.clipboard.writeText !== `function`) {
+              throw new Error(`clipboard unavailable`);
+            }
+            await navigator.clipboard.writeText(whyQuestion(code, lang));
+            setNotice(tr(`why.copied`));
           } catch {
-            setNotice(`复制失败 — 手动选中代码 Ctrl+C`);
+            setNotice(tr(`why.failed`));
           }
-          setTimeout(() => setNotice(null), 4000);
+          if (timer.current !== null) clearTimeout(timer.current);
+          timer.current = setTimeout(() => {
+            timer.current = null;
+            setNotice(null);
+          }, 4000);
         },
-        [code],
+        [code, lang, tr],
       );
+
+      if (!visible) return children ?? null;
 
       return react.createElement(
         `div`,
         {
+          'data-codegraph-why': `fence`,
           style: {
             display: `flex`,
             flexDirection: `column`,
@@ -65,48 +129,76 @@ window.__ModuleLoader__.load({
           `button`,
           {
             type: `button`,
-            title: `复制「为什么这样写」的提问`,
+            'data-codegraph-why-button': ``,
+            'aria-label': tr(`why.title`),
+            title: tr(`why.title`),
             onClick,
             onMouseEnter: () => setHover(true),
             onMouseLeave: () => setHover(false),
             style: {
-              padding: `2px 10px`,
+              padding: `1px 8px`,
               fontSize: `11px`,
               lineHeight: `18px`,
-              borderRadius: `4px`,
-              border: `1px solid var(--dsw-alias-border-l2, #d0d0d0)`,
+              borderRadius: `6px`,
+              border: `1px solid var(--dsw-alias-border-l1, #d0d0d0)`,
               background: hover
-                ? `var(--dsw-alias-interactive-bg-hover, #f0f0f0)`
-                : `var(--dsw-alias-bg-module-platform, #ffffff)`,
-              color: `var(--dsw-alias-label-secondary, #555555)`,
+                ? `var(--dsw-alias-bg-layer-2, #f0f0f0)`
+                : `transparent`,
+              color: hover
+                ? `var(--dsw-alias-brand-primary, #555555)`
+                : `var(--dsw-alias-label-secondary, #666666)`,
               cursor: `pointer`,
-              transition: `background 120ms`,
+              transition: `background 120ms, color 120ms`,
               fontFamily: `inherit`,
+              whiteSpace: `nowrap`,
             },
           },
-          notice ?? `Why?`,
+          notice ?? tr(`why.label`),
         ),
         children,
       );
     }
 
-    /** Slot name the chat view declares for code fences. */
-    const SLOT = `conversation.chat.markdown.fence`;
-
     /**
-     * Register the fence layer.
+     * Register the fence layer and its strings.
      *
-     * `inject` declares `slots` because cordis refuses a service read that was not
-     * declared — the failure is a silent `cannot get property "slots" without inject`
-     * that leaves the fiber inactive and `apply` never running.
+     * `inject` declares `slots` and `locale` because cordis refuses a service read
+     * that was not declared. Every step degrades independently: a host without the
+     * locale service still gets the button with built-in English text, and a host
+     * without the fence slot simply gets no UI.
      */
     function apply(ctx) {
-      if (ctx.slots === undefined) return;
+      try {
+        if (typeof document !== `undefined`) {
+          document.documentElement.dataset.codegraph = `applied`;
+          document.documentElement.dataset.codegraphServices = [
+            ctx.slots ? `slots` : null,
+            ctx.locale ? `locale` : null,
+          ].filter(Boolean).join(`,`);
+        }
+      } catch {
+        // A missing document means a non-browser host; nothing to mark.
+      }
+
+      const hasLocale = ctx.locale !== undefined && ctx.locale !== null
+        && typeof ctx.locale.register === `function`;
+      if (hasLocale) {
+        const register = () => ctx.locale.register(NS, MESSAGES);
+        if (typeof ctx.effect === `function`) ctx.effect(register, `codegraph: locale dictionaries`);
+        else register();
+      }
+
+      if (ctx.slots === undefined || ctx.slots === null) return;
 
       ctx.slots.inject(SLOT, () => {
         try {
           return ctx.slots.register(
-            { name: SLOT, id: `codegraph.why-fence`, order: 1000 },
+            {
+              name: SLOT,
+              id: `codegraph.why-fence`,
+              order: 1000,
+              ...(hasLocale ? { locale: NS } : {}),
+            },
             CodeFenceLayer,
           );
         } catch {
@@ -115,10 +207,12 @@ window.__ModuleLoader__.load({
       });
     }
 
-    const inject = [`slots`];
+    const inject = [`slots`, `locale`];
 
     module.exports.apply = apply;
     module.exports.inject = inject;
+    module.exports.whyQuestion = whyQuestion;
+    module.exports.MESSAGES = MESSAGES;
     return module.exports;
   },
 });

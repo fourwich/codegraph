@@ -1,7 +1,7 @@
 {
   "name": "dsh-codegraph",
-  "version": "1.1.0",
-  "description": "Ask why a line of code exists, from the repository's own decision records. Adds codegraph_why / codegraph_index tools and a /why composer entry.",
+  "version": "1.2.0",
+  "description": "Ask why a line of code exists, from the repository's own decision records. Adds codegraph_why / codegraph_index tools and a 'Why?' button on code fences.",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -16,7 +16,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
-    "icon.svg"
+    "icon.svg",
+    "README.md"
   ],
   "dsh": {
     "bundle": {
@@ -26,11 +27,22 @@
       "platform": "web"
     }
   },
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
+  },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-app-boot": ">=0.2.0-rc.2 <0.2.1-0 || >=0.2.1-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-scope": ">=0.2.0-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <0.2.1-0 || >=0.2.1-rc.1 <0.3.0-0"
+    "@deepseek-ai/dsh-app-boot": ">=0.3.0-rc.3 <0.4.0",
+    "@deepseek-ai/dsh-system-prompt": ">=0.3.0-rc.3 <0.4.0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.3 <0.4.0",
+    "@deepseek-ai/dsh-working-directory": ">=0.3.0-rc.3 <0.4.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": { "optional": true },
+    "@deepseek-ai/dsh-app-boot": { "optional": true },
+    "@deepseek-ai/dsh-system-prompt": { "optional": true },
+    "@deepseek-ai/dsh-tools": { "optional": true },
+    "@deepseek-ai/dsh-working-directory": { "optional": true }
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "~3.19.0"
