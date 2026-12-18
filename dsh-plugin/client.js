@@ -19,13 +19,21 @@ window.__ModuleLoader__.load({
     const MESSAGES = {
       en: {
         'why.label': `Why?`,
-        'why.title': `Copy a question asking why this code is written this way`,
+        'why.title': `Add a question about this code to the chat draft`,
+        'why.drafted': 'Added to draft',
+        'why.ask': 'Why is this code written this way?',
+        'why.locate': 'Find the matching source in this project and use CodeGraph to look up the recorded reason. If several locations match, show the candidates.',
+        'why.hint': 'Possible source',
         'why.copied': `Copied — paste it into the chat input`,
         'why.failed': `Copy failed — select the code and press Ctrl+C`,
       },
       zh: {
         'why.label': `为什么这样写？`,
-        'why.title': `复制一个提问：这段代码为什么这样写`,
+        'why.title': `将关于这段代码的问题加入输入框`,
+        'why.drafted': '已加入草稿',
+        'why.ask': '这段代码为什么这样写？',
+        'why.locate': '请在当前项目里找到对应位置，用 CodeGraph 查询项目记录的原因。如果有多个匹配位置，请列出候选。',
+        'why.hint': '可能的源码位置',
         'why.copied': `已复制 — 粘贴到输入框发送`,
         'why.failed': `复制失败 — 手动选中代码 Ctrl+C`,
       },
@@ -36,28 +44,41 @@ window.__ModuleLoader__.load({
       return MESSAGES.en[key] ?? key;
     }
 
-    /**
-     * The question the button puts on the clipboard.
-     *
-     * Fences carry code, not a file path, so the prompt asks the agent to locate
-     * the code's `path:line` itself and to report a missing record honestly.
-     */
-    function whyQuestion(code, lang) {
-      const text = typeof code === `string` ? code : ``;
-      const lines = text === `` ? 0 : text.split(`\n`).length;
-      const kind = typeof lang === `string` && lang.length > 0 ? `${lang} ` : ``;
-      const subject = lines > 1 ? `${kind}code block (${lines} lines)` : `${kind}line`;
-      const body = text === `` ? `` : `\n\n\`\`\`\n${text}\n\`\`\`\n`;
-      return (
-        `Why is this ${subject} written this way?${body}\n`
-        + `Use the codegraph_why tool to find the decision record for this code `
-        + `(locate its path:line in the repository first if needed). `
-        + `Show the decision card; if the project recorded no rationale, say so instead of guessing.`
-      );
+    function whyQuestion(code, lang, tr = fallbackText, meta) {
+      const source = typeof code === 'string' ? code : '';
+      const tick = String.fromCharCode(96);
+      let fenceLength = 3;
+      for (const match of source.matchAll(new RegExp(tick + '+', 'g'))) {
+        fenceLength = Math.max(fenceLength, match[0].length + 1);
+      }
+      const fence = tick.repeat(fenceLength);
+      const kind = /^[a-z0-9_-]+$/i.test(lang || '') ? lang : '';
+      const hint = typeof meta === 'string' ? meta.trim().match(/^[^\r\n`<>]+:\d+$/)?.[0] : '';
+      return [
+        tr('why.ask'),
+        hint ? tr('why.hint') + ' · ' + hint : '',
+        source ? fence + kind + '\n' + source + '\n' + fence : '',
+        tr('why.locate'),
+      ].filter(Boolean).join('\n\n');
+    }
+
+    function tryAppendDraft(ctx, sessionId, prompt) {
+      if (!sessionId) return false;
+      try {
+        const sessions = ctx.get?.('sessions');
+        const binding = sessions?.binding(sessionId);
+        const scope = binding && sessions.scope(sessionId);
+        const input = scope?.get('conversation')?.input;
+        if (input?.requestDraftInitialization(binding, { prompt, whenDraftExists: 'append' }) !== 'applied') return false;
+        try { input.for(scope).focus(); } catch { /* The question is already in the draft. */ }
+        return true;
+      } catch {
+        return false;
+      }
     }
 
     /**
-     * Wrap a rendered code fence with a small copy-the-question button.
+     * Wrap a rendered code fence with a question button.
      *
      * A `kind: 'hoc'` contribution is an ordinary component: the renderer calls it
      * with the next inner layer (or the default renderer) in `children`, so this
@@ -69,7 +90,7 @@ window.__ModuleLoader__.load({
      * code and keep their native rendering untouched.
      */
     function CodeFenceLayer(props) {
-      const { code, lang, streaming, children, t } = props;
+      const { code, lang, meta, streaming, children, t, sessionId, appendDraft } = props;
       const [notice, setNotice] = react.useState(null);
       const [hover, setHover] = react.useState(false);
       const timer = react.useRef(null);
@@ -94,14 +115,16 @@ window.__ModuleLoader__.load({
         async event => {
           event.preventDefault();
           event.stopPropagation();
-          try {
-            if (!navigator.clipboard || typeof navigator.clipboard.writeText !== `function`) {
-              throw new Error(`clipboard unavailable`);
+          const question = whyQuestion(code, lang, tr, meta);
+          if (appendDraft(sessionId, question)) {
+            setNotice(tr(`why.drafted`));
+          } else {
+            try {
+              await navigator.clipboard.writeText(question);
+              setNotice(tr(`why.copied`));
+            } catch {
+              setNotice(tr(`why.failed`));
             }
-            await navigator.clipboard.writeText(whyQuestion(code, lang));
-            setNotice(tr(`why.copied`));
-          } catch {
-            setNotice(tr(`why.failed`));
           }
           if (timer.current !== null) clearTimeout(timer.current);
           timer.current = setTimeout(() => {
@@ -109,7 +132,7 @@ window.__ModuleLoader__.load({
             setNotice(null);
           }, 4000);
         },
-        [code, lang, tr],
+        [code, lang, meta, tr, sessionId, appendDraft],
       );
 
       if (!visible) return children ?? null;
@@ -190,6 +213,8 @@ window.__ModuleLoader__.load({
 
       if (ctx.slots === undefined || ctx.slots === null) return;
 
+      const appendDraft = (sessionId, question) => tryAppendDraft(ctx, sessionId, question);
+      const Fence = props => CodeFenceLayer({ ...props, appendDraft });
       ctx.slots.inject(SLOT, () => {
         try {
           return ctx.slots.register(
@@ -199,7 +224,7 @@ window.__ModuleLoader__.load({
               order: 1000,
               ...(hasLocale ? { locale: NS } : {}),
             },
-            CodeFenceLayer,
+            Fence,
           );
         } catch {
           return () => {};

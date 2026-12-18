@@ -89,6 +89,7 @@ You can query a bare symbol name such as `insert_nodes`. From outside the indexe
 |---|---|
 | **Local graph viewer** | Install `codegraphx[serve]`, then run `codegraph serve` from the repository. CodeGraph 0.4.0 bundles the viewer's frontend assets for offline use. |
 | **VS Code** | Install the VSIX from the [0.4.0 release](https://github.com/fourwich/codegraph/releases/tag/v0.4.0) using **Extensions: Install from VSIX** and make the 0.4.0 CLI available on PATH. Choose **CodeGraph: Show decision** on a line of code. |
+| **DeepSeek Harness** | Install the DSH plugin to ask about code in your coding session or from a chat code block. The plugin prepares the project index on the first query. [DSH plugin guide](dsh-plugin/README.md) |
 | **MCP** | Install CodeGraph with the MCP extra, then configure `codegraph-mcp --root /path/to/repo` as a stdio server. [MCP setup guide](docs-site/integrations/mcp.md) |
 | **Coding assistant skill** | Run `codegraph install-skills` or `npx skills add fourwich/codegraph`. The skill explains when to query the index and how to interpret a result. [Skill source](skills/codegraph-why/) |
 | **Ollama** | Install `codegraphx[llm]` and run `codegraph index . --use-llm` with a local Ollama server to opt into model-assisted extraction. |

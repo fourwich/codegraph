@@ -72,7 +72,24 @@ check(client.MESSAGES?.en?.['why.label'] === 'Why?', 'ships en dictionary')
 
 function makeCtx({ withLocale = true } = {}) {
   const state = { fenceRegs: [], localeRegs: [], cleanups: [], marked: null }
+  const drafts = new Map([['session-a', { text: '已有草稿', attachments: ['file-a'] }], ['session-b', { text: '另一会话' }]])
+  state.drafts = drafts
+  const binding = { sessionId: 'session-a' }
+  const scope = { get: () => ({ input: {
+    requestDraftInitialization(current, options) {
+      if (current !== binding || options.whenDraftExists !== 'append') throw new Error('wrong draft routing')
+      drafts.get(current.sessionId).text += '\n' + options.prompt
+      return 'applied'
+    },
+    for: () => ({ focus() { state.focused = true } }),
+  } }) }
   const ctx = {
+    get(name) {
+      if (name === 'sessions') return {
+        binding: id => id === binding.sessionId ? binding : undefined,
+        scope: id => id === binding.sessionId ? scope : undefined,
+      }
+    },
     slots: {
       inject: (_name, fn) => {
         fn()
@@ -128,7 +145,7 @@ check(tree?.children?.length === 2, 'wrapper has button and child')
 const button = tree?.children?.[0]
 check(button?.type === 'button', 'first child is the button')
 check(button?.children?.[0] === '为什么这样写？', 'button label localized through t', button?.children?.[0])
-check(button?.props?.title === '复制一个提问：这段代码为什么这样写', 'button title localized')
+check(button?.props?.title === '将关于这段代码的问题加入输入框', 'button title localized')
 check(tree?.children?.[1] === leaf, 'host fence content is rendered unchanged as the child')
 
 // Streaming fence: button withheld until the text is final.
@@ -145,13 +162,12 @@ for (const lang of ['diff', 'patch', 'math']) {
 check(reg.component({ code: '', lang: 'python', streaming: false, children: leaf, t }) === leaf, 'empty fence returns children untouched')
 check(reg.component({ code: '   \n ', lang: '', streaming: false, children: leaf, t }) === leaf, 'whitespace fence returns children untouched')
 
-// Question text carries the code and names the tool.
-const question = client.whyQuestion('x = 1', 'python')
-check(question.includes('python line') || question.includes('python code'), 'question names the language', question.slice(0, 80))
-check(question.includes('```\nx = 1\n```'), 'question embeds the fenced code')
-check(question.includes('codegraph_why'), 'question names codegraph_why')
-const blockQuestion = client.whyQuestion('a\nb\nc', 'js')
-check(blockQuestion.includes('code block (3 lines)'), 'multi-line question says block and line count', blockQuestion.slice(0, 80))
+// Questions use the UI language, include a source hint, and preserve nested Markdown.
+const ticks = String.fromCharCode(96)
+const question = client.whyQuestion('const demo = "' + ticks.repeat(3) + '"', 'js', t, 'src/app.js:42')
+check(question.startsWith('这段代码为什么这样写？'), 'question uses the current locale')
+check(question.includes('src/app.js:42'), 'question keeps an available source hint')
+check(question.includes(ticks.repeat(4) + 'js'), 'embedded Markdown cannot end the generated fence')
 
 // Click: copies and reports success through localized state.
 const writes = []
@@ -169,9 +185,18 @@ globalThis.clearTimeout = () => {}
 const event = { preventDefault() { copied = 'prevented' }, stopPropagation() { copied = 'stopped' } }
 await button.props.onClick(event)
 check(copied === 'stopped', 'click prevents default and stops propagation')
-check(writes.length === 1 && writes[0].includes('codegraph_why'), 'click writes the question to the clipboard')
+check(writes.length === 1 && writes[0].includes('请在当前项目里找到对应位置'), 'click writes the question to the clipboard')
 check(stateCalls.at(-1) === '已复制 — 粘贴到输入框发送', 'success notice shown', stateCalls.at(-1))
 check(timers.length === 1 && timers[0].ms === 4000, 'notice clears after 4 seconds')
+
+// On a live session, use its draft service and keep the task unsent.
+const sessionTree = reg.component({ code: 'x = 1', lang: 'python', sessionId: 'session-a', children: leaf, t })
+await sessionTree.children[0].props.onClick(event)
+check(state.drafts.get('session-a').text.startsWith('已有草稿\n这段代码为什么这样写？'), 'appends to the current draft')
+check(state.drafts.get('session-a').attachments[0] === 'file-a', 'preserves attachments')
+check(state.drafts.get('session-b').text === '另一会话', 'does not edit another session')
+check(writes.length === 1 && state.focused, 'focuses the draft without copying')
+check(stateCalls.at(-1) === '已加入草稿', 'draft status is localized')
 
 // Failure path: notice explains how to recover manually.
 Object.defineProperty(globalThis, 'navigator', {

@@ -89,6 +89,7 @@ CodeGraph 会说明结果是怎么找到的。与当前符号关联的决策会�
 |---|---|
 | **本地图谱** | 安装 `codegraphx[serve]`，在仓库内运行 `codegraph serve`。0.4.0 自带网页所需资源，断网也可以打开图谱。 |
 | **VS Code** | 从[0.4.0 发布页](https://github.com/fourwich/codegraph/releases/tag/v0.4.0)下载 VSIX，在扩展面板中选择「从 VSIX 安装」，并将0.4.0 CLI 加入 PATH。在代码行上选择 **CodeGraph: Show decision** 即可查询。 |
+| **DeepSeek Harness** | 安装 DSH 插件后可以直接在编程会话里提问，也可以点代码块上的「为什么这样写？」。首次查询会自动准备索引。[DSH 插件指南](dsh-plugin/README.md) |
 | **MCP** | 安装带 MCP 支持的 CodeGraph，再把 `codegraph-mcp --root /path/to/repo` 配置为 stdio 服务。[MCP 配置指南](docs-site/integrations/mcp.md) |
 | **编程助手技能** | 运行 `codegraph install-skills`，或使用 `npx skills add fourwich/codegraph`。技能会告诉助手何时查索引，以及怎样解读查询结果。[技能源码](skills/codegraph-why/) |
 | **Ollama** | 安装 `codegraphx[llm]`，启动本地 Ollama 后运行 `codegraph index . --use-llm`，按需启用模型辅助抽取。 |

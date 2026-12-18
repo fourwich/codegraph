@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "CodeGraph",
-    "description": "Ask why a line of code exists and get the decision record behind it — an ADR, a changelog entry, or a commit body that states a reason. Indexes a repository once, then answers per line.",
+    "description": "Ask about the decisions behind code in this project. CodeGraph prepares the index on the first query and shows the reason and its source.",
     "detail": "docs/DETAIL.md"
   }
 }
