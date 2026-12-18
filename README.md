@@ -5,316 +5,121 @@
 </p>
 
 [![PyPI](https://img.shields.io/pypi/v/codegraphx)](https://pypi.org/project/codegraphx/)
-![tests](https://img.shields.io/badge/tests-350%20passing-brightgreen)
-![CI](https://github.com/fourwich/codegraph/actions/workflows/ci.yml/badge.svg)
-![python](https://img.shields.io/badge/python-3.10%2B-blue)
-![license](https://img.shields.io/badge/license-MIT-lightgrey)
+[![CI](https://github.com/fourwich/codegraph/actions/workflows/ci.yml/badge.svg)](https://github.com/fourwich/codegraph/actions/workflows/ci.yml)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+[![MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-```bash
-pip install codegraphx
-```
+**Find the design decision behind a line of code.** Give CodeGraph a file and line number or a symbol. It searches commit messages, architecture decision records (ADRs), and changelogs for the recorded reason and points you back to the source. The index lives on your machine in SQLite.
 
-> **Name.** The PyPI package is `codegraphx`; the command is `codegraph`. A different
-> project, [`codegraph`](https://pypi.org/project/codegraph/) by xnuinside, draws
-> dependency graphs — unrelated tool, similar name.
-
-**English:** Turn code structure, git history, and design decisions into one queryable graph — ask “why is this line here?” and get a decision card, not just a blame line.
-
-Why not just ask an AI? Because AI cannot read a closed issue from two years ago — and because a commit subject is not an answer. CodeGraph shows a decision card only when the record states a reason or a rejected alternative; everything else is kept as history you can ask for explicitly. On Express.js that means **22 decisions out of 242 records**, not 174 "decisions" that were mostly version bumps.
-
-**中文：** 把代码结构、历史变更和设计决策变成一张可查询的图。不只回答「谁改的」，更回答「为什么这么写」。
-
-**Status:** alpha · 9 CLI commands · 7 languages · SQLite storage · 350 tests
-
-> **Note on the Devpost numbers.** The hackathon entry was submitted before two
-> bugs were found while measuring a sixth and seventh project, and the page was
-> frozen at the deadline. An all-caps C macro was being parsed as a function
-> (`fmt` reported 416k edges instead of 104k), and the edge table stored one row
-> per call site rather than one per relationship (6–12% of rows were duplicates).
-> Every table in this repository carries the corrected figures; the Devpost page
-> shows the pre-fix ones. [docs/devpost_edit_kit.md](docs/devpost_edit_kit.md)
-> keeps the published text as the record of what the judges saw.
-
-See [docs/architecture.md](docs/architecture.md) for the full architecture overview.
-
-- GitHub: https://github.com/fourwich/codegraph
-- Live demo: https://fourwich.github.io/codegraph
-
-### What it looks like
-
-`codegraph why` on a line of this repository — the card is the ADR that decided
-the line, reached from the line itself:
-
-![codegraph why showing a decision card](docs/assets/why.svg)
-
-`codegraph index` builds the graph; the counts below are real output from this
-repository:
-
-![codegraph index output](docs/assets/index.svg)
-
-`codegraph decisions --timeline` lists decisions oldest first, and
-`codegraph conflicts` reports contradictions it can justify:
-
-<p>
-  <img src="docs/assets/decisions.svg" alt="decision timeline" width="46%" />
-  <img src="docs/assets/conflicts.svg" alt="conflict report" width="52%" />
-</p>
-
-These are not mockups: `scripts/render_terminal_svg.py` renders text captured
-from an actual run, so a screenshot cannot drift from the tool.
-
-See [benchmarks](docs/benchmarks.md) for real-project attempts and synthetic performance numbers.
-See [case study on Express.js](docs/case-study.md) for real-world results after JavaScript support.
-See [decision extraction](docs/extraction-recall.md) for how `decision` and `event` records are separated, and how to reproduce the precision numbers.
-
-### Reviewing this in five minutes
-
-```bash
-pip install codegraphx      # the CLI installs as `codegraph`
-codegraph index .           # builds the graph for this repository
-codegraph why insert_nodes --explain  # ADR-001 in the CodeGraph checkout
-codegraph graph --at 2026-09-28 --scope src   # the same repository in the past
-```
-
-For the full test suite, run `pip install -e ".[dev,serve,llm,mcp]"` and `pytest -q` (350 tests,
-no network needed).
-
-Then: [the architecture](docs/architecture.md) ·
-[what was measured and what is still a limitation](docs/extraction-recall.md) ·
-[the JSON contract for editors](docs/json-contract.md) ·
-[the 5-minute pitch script](docs/pitch_5min.md).
-
-## Status
-
-Verified with `pytest -q` and `codegraph --help` (350 tests passing, over 80% coverage).
-
-Every test count in this README and in `docs/` is checked against `pytest --collect-only` by `scripts/check_materials.py`, which runs in CI — a stale number fails the build instead of shipping.
-
-- [x] Product site (HTML / CSS / JS)
-- [x] CLI with 9 commands (`index` / `why` / `graph` / `decisions` / `conflicts` / `export` / `serve` / `diff` / `install-skills`)
-- [x] tree-sitter parsing (7 languages)
-- [x] SQLite storage
-- [x] Real Git history traversal
-- [x] Decision extraction from commits, ADRs, CHANGELOG — with a `decision` / `event` tier split
-- [x] Real time-travel queries (`graph --at`)
-- [x] 350 tests passing
-- [x] Local web visualization (`codegraph serve`)
-- [x] VSCode extension + `why --json` (vsix packaged and installable)
-- [x] Optional Ollama hook (`--use-llm`)
-
-## Language support
-
-| Language | Extensions | Parser |
-|---|---|---|
-| TypeScript | `.ts` `.tsx` | `treesitter_ts.py` |
-| JavaScript | `.js` `.mjs` `.cjs` | `treesitter_js.py` |
-| Python | `.py` | `treesitter_py.py` |
-| Java | `.java` | `treesitter_java.py` |
-| Go | `.go` | `treesitter_go.py` |
-| Rust | `.rs` | `treesitter_rust.py` |
-| C++ | `.cpp` `.cc` `.cxx` `.hpp` `.hh` `.hxx` `.h` | `treesitter_cpp.py` |
+[Watch the 60-second demo](https://fourwich.github.io/codegraph/demo.html) · [Read the docs](https://fourwich.github.io/codegraph/docs/) · [Download the 0.4.0 development preview](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev0)
 
 ## Quick start
 
-```bash
-pip install codegraphx      # or: uv pip install codegraphx
+Use Python 3.10+ and Git. Install the stable version from PyPI. The package is called `codegraphx`, and the command it installs is `codegraph`.
 
-cd /path/to/any/repo
-codegraph index .           # parse the code, walk its git history
-codegraph why src/main.py:42
+```bash
+python -m pip install codegraphx
 ```
 
-Requires Python 3.10+. Nothing else: no Docker, no database server, no API key.
-The first `index` takes a few seconds per hundred commits; everything is stored in
-`.codegraph/graph.db` inside the repository you indexed.
-
-The base install pulls 26 packages. Two features are optional extras, because most users
-never touch them:
+From your repository, build the index and replace `src/app.py:42` with a location in your code.
 
 ```bash
-pip install "codegraphx[serve]"   # codegraph serve — the web visualizer (+14 MB)
-pip install "codegraphx[llm]"     # index --use-llm and translations (+4 MB, needs Ollama)
+codegraph index .
+codegraph why src/app.py:42
 ```
 
-Both degrade to a named message rather than an ImportError: `codegraph why` and
-`codegraph index` work on the base install alone.
+The base CLI runs locally without an API key. It stores the index in `.codegraph/graph.db`. Repositories that rarely record design reasons may return few matches.
 
-Working from a clone instead:
+### Try a query with a known answer
+
+Download the Python wheel from the [development preview](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev0). Run the following from the directory containing the wheel. This example indexes CodeGraph itself and asks why its storage code uses SQLite.
 
 ```bash
-git clone https://github.com/fourwich/codegraph
+python -m pip install ./codegraphx-0.4.0.dev0-py3-none-any.whl
+git clone --depth 1 --branch preview-0.4.0.dev0 https://github.com/fourwich/codegraph.git
 cd codegraph
-pip install -e ".[dev]"     # or: uv pip install -e ".[dev]"
-pytest -q
+codegraph index .
+codegraph why insert_nodes --explain
 ```
 
-## Commands (9)
+The result should include **ADR-001**, which chooses SQLite so developers can use the project without running a database server. That record declares which file it governs. [Read ADR-001](docs/adr/001-use-sqlite-default.md)
 
-```bash
-codegraph --help
-codegraph index . [--depth N] [--use-llm] [--json] [--full]
-codegraph why src/codegraph/storage.py:220 [--json] [--include-events] [--explain]
-codegraph graph --at 2026-09-23 --scope src
-codegraph decisions --timeline [--file PATH] [--include-events]
-codegraph diff 2026-09-23 2026-09-24 --scope src
-codegraph conflicts --scope src   # opposite / supersede / temporal
-codegraph export --for-ai --scope src
-codegraph serve --port 8080
-codegraph install-skills [--target dsh|claude|cursor|agents] [--list] [--force]
-```
+<details>
+<summary>Terminal captures from CodeGraph</summary>
 
-### MCP for coding assistants
+![Real output of codegraph why insert_nodes](docs/assets/why.svg)
 
-Install `codegraphx[mcp]` and index a repository. Configure
-`codegraph-mcp --root /path/to/repo` as a stdio server to use
-`why`, `list_decisions`, and `snapshot`. See the [setup guide](docs-site/integrations/mcp.md).
+[Build an index](docs/assets/index.svg) · [Read the decision timeline](docs/assets/decisions.svg) · [Inspect a conflict report](docs/assets/conflicts.svg)
 
-### Teaching your assistant to use it
+</details>
 
-`why` is only useful if the agent remembers to ask. One command installs a skill
-that tells it when:
+## What counts as evidence
 
-```bash
-codegraph install-skills
-```
+The preview groups results by how they were found. A decision linked to the symbol is direct evidence. File, commit, and directory matches appear as related context. Routine changes are history records and can be included with `--include-events`. When the index has no matching rationale, `why` says so.
 
-```
-Detected: dsh, claude, agents
-  wrote dsh:    ~/.dsh/skills/codegraph-why/SKILL.md
-  wrote claude: ~/.claude/skills/codegraph-why/SKILL.md
-  wrote agents: ~/.agents/skills/codegraph-why/SKILL.md
-```
-
-The skill is committed at [skills/codegraph-why](skills/codegraph-why), which is the path
-`npx skills` and the skill registries scan. If you would rather not install the Python
-package just to read one Markdown file:
-
-```bash
-npx skills add fourwich/codegraph
-```
-
-The skill is one Markdown file with YAML frontmatter — the format every assistant
-that reads a skills directory understands, so no per-assistant plugin is needed.
-It covers when to reach for `why`, what each `binding` level means, and the one
-instruction that keeps the tool honest: a missing record is an answer, not a
-prompt to invent a plausible reason. `--list` shows the roots without writing.
-
-Roots and the convention behind each:
-
-| Target | Path | Read by |
-|---|---|---|
-| `dsh` | `~/.dsh/skills` | DeepSeek Harness (personal) |
-| `project` | `.dsh/skills` | DeepSeek Harness (per repository, committed) |
-| `claude` | `~/.claude/skills` | Claude Code |
-| `cursor` | `.cursor/skills` | Cursor (project only; it also reads `.agents/skills`) |
-| `agents` | `~/.agents/skills` | Codex, and Cursor's shared tree |
-| `published` | `skills/` | `npx skills add`, and the skill registries |
-
-### Chinese output
-
-Card labels, table headers, status words, help text, and error messages are translated.
-Two things are deliberately not: command and flag names, and the `binding` tokens
-(`line`, `file`, `commit`, `dir`, `none`) — a script or editor reads those, so they stay
-stable in every locale.
-
-```bash
-CODEGRAPH_LANG=zh codegraph why src/app.py:42
-
-查询 src/app.py:42 → 1 条行级决策
-
-  ┌──────────── 决策 #1: Use SQLite as the store ────────────┐
-  │  [位置]  src/app.py:42                                    │
-  │  [决策]  Use SQLite (stdlib `sqlite3`) as the store.      │
-  │  [理由]  Judges must run the CLI without a database.      │
-  │  [状态]  ✅ 生效中                                         │
-  └───────────────────────────────────────────────────────────┘
-```
-
-Without the variable, `LANG`/`LC_ALL` decide, and failing that the console encoding: a
-`cp936` console gets Chinese, a UTF-8 one keeps English so a shared log stays readable.
-`CODEGRAPH_LANG=en` forces English.
-
-`why` answers about a code location; a decision that is only bound at file level
-says so, and a location with no decision says so instead of guessing. Add
-`--include-events` to see the commit history behind a line. A bare symbol name works in
-place of `path:line`, and `--root` names the repository when the symbol is queried from
-outside it.
-
-Decisions that have no commit of their own (ADRs, CHANGELOG entries) bind to the
-code they declare, so a design rule is reachable from the line it governs:
+You can link your own ADR to the code it governs by adding a declaration to the Markdown file.
 
 ```markdown
-# ADR-001: SQLite as the default graph store
-
 <!-- governs: src/codegraph/storage.py -->
 ```
 
-## Tech stack
+On the published Express.js case study, CodeGraph classified 22 of 242 indexed records as decisions. Coverage depends on how often the project records why a change was made and how precisely those notes identify code. [Express.js case study](docs/case-study.md) · [Extraction methodology and limitations](docs/extraction-recall.md)
 
-| Layer | Choice |
+## Command reference
+
+Commands below use example paths and dates. Run `codegraph --help` to see all 9 CLI commands and their options.
+
+| Command | What it does |
 |---|---|
-| CLI | Python · Typer · Rich |
-| Models | pydantic |
-| Parsing | tree-sitter (+ language grammars) |
-| Git | GitPython |
-| Storage | SQLite (local `.codegraph/graph.db`) |
-| Web | FastAPI · Uvicorn · Cytoscape.js |
-| LLM (optional) | Ollama via httpx |
-| Editor | VSCode extension (TypeScript, `vscode-extension/`) |
-| Tests | pytest |
+| `codegraph index . --depth 100` | Build or refresh the local index |
+| `codegraph why src/app.py:42 --json` | Query a source line as structured JSON |
+| `codegraph graph --at 2026-09-23 --scope src` | Inspect code structure on a local calendar date |
+| `codegraph decisions --timeline` | Read the decisions in chronological order |
+| `codegraph diff 2026-09-23 2026-09-24` | Compare the decision records between two refs or dates |
+| `codegraph conflicts --scope src` | Review potentially conflicting decisions |
+| `codegraph export --for-ai --scope src` | Write a Markdown context pack for a coding assistant |
+| `codegraph serve` | Open the local graph viewer with the `serve` extra |
+| `codegraph install-skills --list` | List skill installation targets |
 
-## Tests
+You can query a bare symbol name such as `insert_nodes`. From outside the indexed repository, add `--root /path/to/repo`. Set `CODEGRAPH_LANG=zh` for Chinese CLI output. [JSON output contract](docs/json-contract.md)
+
+## Integrations
+
+| Integration | Setup |
+|---|---|
+| **Local graph viewer** | Install `codegraphx[serve]`, then run `codegraph serve` from the repository. The preview bundles the viewer's frontend assets for offline use. |
+| **VS Code** | Install the VSIX from the [preview release](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev0) using **Extensions: Install from VSIX** and make the preview CLI available on PATH. Choose **CodeGraph: Show decision** on a line of code. |
+| **MCP** | Install the preview wheel with `[mcp]` appended to its filename, then configure `codegraph-mcp --root /path/to/repo` as a stdio server. [MCP setup guide](docs-site/integrations/mcp.md) |
+| **Coding assistant skill** | Run `codegraph install-skills` or `npx skills add fourwich/codegraph`. The skill explains when to query the index and how to interpret a result. [Skill source](skills/codegraph-why/) |
+| **Ollama** | Install `codegraphx[llm]` and run `codegraph index . --use-llm` with a local Ollama server to opt into model-assisted extraction. |
+
+## Supported languages
+
+| Language | File extensions |
+|---|---|
+| TypeScript | `.ts`, `.tsx` |
+| JavaScript | `.js`, `.mjs`, `.cjs` |
+| Python | `.py` |
+| Java | `.java` |
+| Go | `.go` |
+| Rust | `.rs` |
+| C++ | `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx`, `.h` |
+
+CodeGraph is in alpha and supports 7 languages. The preview indexes committed source along Git's first-parent history. It also reads local ADRs and changelogs. [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md) · [Project decisions](docs/adr/)
+
+## Develop and contribute
+
+From a clone of the repository, install all extras to run the full suite.
 
 ```bash
-pytest -q
-# with coverage
-pytest --cov=src/codegraph
+python -m pip install -e ".[dev,serve,llm,mcp]"
+python -m pytest -q
 ```
 
-## Storage
+The full suite reports 350 tests passing and over 80% coverage. Contributions are welcome. [Contributing guide](CONTRIBUTING.md)
 
-Everything lives in one local SQLite database at `.codegraph/graph.db`, created
-by `codegraph index`. There is no server, no Docker and no network dependency.
-
-A native graph backend (Dgraph or similar) was prototyped and **removed**: it was
-503 lines of untested client code behind `--backend dgraph`, with no multi-hop
-query that needed it, and two of its code paths returned sample data or silently
-ignored the flag. It comes back when a real multi-hop query justifies it — see
-[docs/adr/006-drop-dgraph-backend.md](docs/adr/006-drop-dgraph-backend.md).
-
-## Project layout
-
-```text
-src/codegraph/
-  cli.py          # Typer entrypoint
-  models.py       # CodeNode / Edge / Decision
-  storage.py      # SQLite graph store
-  parser/         # tree-sitter parsers (7 languages)
-  commands/       # index / why / graph / decisions / conflicts / export / serve / diff
-tests/
-docs/             # case study, benchmarks, ADRs, demo script, submission copy
-index.html        # product site
-```
-
-## Docs
-
-- Architecture: `docs/architecture.md`
-- Decision extraction and precision: `docs/extraction-recall.md`
-- Case study on Express.js: `docs/case-study.md`
-- Architecture decisions: `docs/adr/`
-- 60s demo voiceover: `docs/demo_voiceover.md`
-- Competition copy: `docs/competition_submission.md`
-- Contributing: `CONTRIBUTING.md`
-
-## Development notes
+The original hackathon submission is preserved for reference. Use the benchmark documentation for the corrected measurements. [Devpost archive](docs/devpost_edit_kit.md)
 
 Built with AI coding assistants for API discovery, debugging, and documentation. Architecture, design decisions, and final code review are my own.
 
-## License
-
-MIT
-
-
-
-
-
+[MIT license](LICENSE)

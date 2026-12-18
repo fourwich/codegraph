@@ -5,7 +5,7 @@ translation keeps the old figure. These checks compare the facts a reader can ve
 the prose, because the prose is allowed to read naturally in each language.
 
 What is compared:
-* every measured number (tests, coverage, packages, commands) appears in both
+* the test count, coverage, supported languages and command count appear in both
 * the command list is the same set
 * both link to the same documents
 """
@@ -60,7 +60,7 @@ def test_chinese_states_the_test_count(english: str, chinese: str) -> None:
 @pytest.mark.parametrize(
     "pattern",
     [
-        r"\d+\s*个包",
+        r"\d+\s*种语言",
         r"\d+\s*个命令行命令",
         r"覆盖率\s*\d+\s*%",
     ],
