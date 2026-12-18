@@ -2,7 +2,7 @@
   "name": "codegraph-vscode",
   "displayName": "CodeGraph",
   "description": "Show design decisions behind a line of code",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "fourwich",
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Other", "Visualization"],

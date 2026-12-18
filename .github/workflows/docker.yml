@@ -1,24 +1,60 @@
 name: Docker
 
 on:
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "pyproject.toml"
+      - "src/**"
+      - ".github/workflows/docker.yml"
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    tags: ["v*", "preview-*"]
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "pyproject.toml"
+      - "src/**"
+      - ".github/workflows/docker.yml"
+
+permissions:
+  contents: read
 
 jobs:
-  docker:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Index and serve a mounted project
+        run: |
+          docker build --tag codegraph-smoke .
+          workspace="$(mktemp -d)"
+          printf 'def docker_example(): return 1\n' > "$workspace/example.py"
+          docker run --rm -v "$workspace:/workspace" codegraph-smoke codegraph index . --jobs 1
+          docker run --detach --name codegraph-smoke -v "$workspace:/workspace" -p 127.0.0.1:8080:8080 codegraph-smoke
+          trap 'docker rm -f codegraph-smoke' EXIT
+          curl --retry 8 --retry-all-errors --retry-delay 1 --fail http://127.0.0.1:8080/api/health
+          curl --fail http://127.0.0.1:8080/api/graph | python -c 'import json,sys; assert any(n["name"] == "docker_example" for n in json.load(sys.stdin)["nodes"])'
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: smoke
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v4
-      - name: Build and smoke-test the image
+      - name: Choose image tags
+        id: tags
         run: |
-          docker build --tag codegraph-smoke .
-          docker run --detach --name codegraph-smoke -p 127.0.0.1:8080:8080 codegraph-smoke
-          trap 'docker rm -f codegraph-smoke' EXIT
-          curl --retry 8 --retry-all-errors --retry-delay 1 --fail http://127.0.0.1:8080/api/health
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags="$image:$GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            tags="$tags,$image:latest"
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -28,6 +64,4 @@ jobs:
         with:
           context: .
           push: true
-          tags: |
-            ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          tags: ${{ steps.tags.outputs.tags }}

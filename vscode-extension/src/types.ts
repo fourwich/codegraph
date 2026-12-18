@@ -37,6 +37,7 @@ export interface WhyResult {
   related?: DecisionCard[];
   evidence?: { decision_uid: string; kind: string; source_path: string }[];
   error?: string;
+  stale?: boolean;
   root?: string;
 }
 

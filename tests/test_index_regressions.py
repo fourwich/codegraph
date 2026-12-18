@@ -253,3 +253,137 @@ def test_shallow_index_seeds_boundary_without_claiming_diff_evidence(tmp_path):
     answer = _why(shallow, "early")[1]
     assert answer["node"]["name"] == "early"
     assert not answer["decisions"]
+
+
+def test_why_refuses_saved_edits_and_preserves_historical_queries(tmp_path):
+    from codegraph.commands.why import query_why
+
+    repo = Repo.init(tmp_path)
+    source = tmp_path / "app.py"
+    original = "def send():\n    return 1\n"
+    source.write_bytes(original.encode())
+    _commit(repo, "feat: batch outgoing requests because the network is slow")
+    _index(tmp_path)
+    source.write_bytes(original.replace("\n", "\r\n").encode())
+    assert _why(tmp_path, "app.py:1")[0] == 0
+
+    source.write_text("def drop():\n    return 0\n", encoding="utf-8")
+    status, answer = _why(tmp_path, "app.py:1", "--explain")
+    assert status == 1
+    assert answer["stale"] is True
+    assert answer["node"] is None and answer["decisions"] == []
+    assert answer["evidence"] == []
+    assert _index(tmp_path)["commits"] == 0
+    assert _why(tmp_path, "app.py:1")[1]["stale"] is True
+
+    historical = query_why(
+        db_path_for_root(tmp_path), "app.py", 1,
+        at=datetime(2025, 1, 2, tzinfo=timezone.utc),
+    )
+    assert historical.decisions and historical.node and historical.node.name == "send"
+    _commit(repo, "refactor: remove the sender")
+    _index(tmp_path)
+    status, updated = _why(tmp_path, "app.py:1")
+    assert status == 1 and updated["node"]["name"] == "drop"
+    assert "stale" not in updated
+
+
+def test_diff_distinguishes_same_second_commits(tmp_path, monkeypatch):
+    repo = Repo.init(tmp_path)
+    source = tmp_path / "app.py"
+    source.write_text("def run(): return 1\n", encoding="utf-8")
+    before = _commit(repo, "feat: group network calls because the connection is slow")
+    source.write_text("def run(): return 2\n", encoding="utf-8")
+    after = _commit(repo, "fix: expand the request batch because all workers now support it")
+    _index(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["diff", before, after, "--format", "json"])
+    assert result.exit_code == 0, result.output
+    changes = json.loads(result.stdout)["changes"]
+    assert [(d["kind"], d["source_ref"]) for d in changes] == [("added", f"commit {after}")]
+
+
+def test_diff_reads_adr_versions_from_git(tmp_path, monkeypatch):
+    repo = Repo.init(tmp_path)
+    (tmp_path / "app.py").write_text("def run(): pass\n", encoding="utf-8")
+    adr = tmp_path / "docs" / "adr" / "001.md"
+    adr.parent.mkdir(parents=True)
+    template = (
+        "# ADR\n\n<!-- governs: app.py -->\n\n## Status\n{}\n\n"
+        "## Context\nOffline work is required.\n\n## Decision\nUse SQLite.\n"
+    )
+    adr.write_text(template.format("Accepted"), encoding="utf-8")
+    before = _commit(repo, "docs: record the storage decision")
+    adr.write_text(template.format("Superseded"), encoding="utf-8")
+    after = _commit(repo, "docs: supersede the storage decision")
+    _index(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["diff", before, after, "--scope", "app.py", "--format", "json"])
+    assert result.exit_code == 0, result.output
+    changes = json.loads(result.stdout)["changes"]
+    assert len(changes) == 1
+    assert changes[0]["kind"] == "superseded"
+    assert changes[0]["old_status"] == "accepted"
+    assert changes[0]["new_status"] == "superseded"
+
+
+def test_merge_imports_branch_decisions_as_context(tmp_path):
+    repo = Repo.init(tmp_path)
+    (tmp_path / "README.md").write_text("# Example\n", encoding="utf-8")
+    _commit(repo, "docs: add example")
+    main = repo.active_branch
+    _index(tmp_path)
+    repo.create_head("feature").checkout()
+    (tmp_path / "storage.py").write_text("def load(): return 1\n", encoding="utf-8")
+    feature = _commit(repo, "feat: use SQLite for storage because clients need offline writes")
+    main.checkout()
+    repo.index.merge_tree(repo.heads.feature)
+    repo.index.commit(
+        "Merge storage feature", parent_commits=(main.commit, repo.heads.feature.commit),
+        author=actor, committer=actor, author_date=same_second, commit_date=same_second,
+    )
+    repo.git.checkout("HEAD", "--", "storage.py")
+    _index(tmp_path)
+
+    status, answer = _why(tmp_path, "storage.py:1")
+    assert status == 1 and not answer["decisions"]
+    assert answer["binding"] == "file"
+    assert any(d["source_ref"] == f"commit {feature}" for d in answer["related"])
+
+
+def test_changing_only_an_import_updates_call_edges(tmp_path):
+    repo = Repo.init(tmp_path)
+    app_source = tmp_path / "app.py"
+    caller = "def helper(): return 0\ndef run(): return service.helper()\n"
+    app_source.write_text("import west as service\n" + caller, encoding="utf-8")
+    for name in ("west.py", "east.py"):
+        (tmp_path / name).write_text("def helper(): return 1\n", encoding="utf-8")
+    _commit(repo, "feat: add two services")
+    _index(tmp_path)
+    app_source.write_text("import east as service\n" + caller, encoding="utf-8")
+    _commit(repo, "fix: select the other service")
+    _index(tmp_path)
+
+    conn = connect(db_path_for_root(tmp_path))
+    try:
+        edges = list_edges_at(conn, datetime.now(timezone.utc))
+    finally:
+        conn.close()
+    assert len(edges) == 1 and edges[0]["resolution"] == "import"
+    assert edges[0]["to_uid"].startswith("east.py::")
+
+
+def test_diff_can_read_an_unindexed_branch_tip(tmp_path, monkeypatch):
+    repo = Repo.init(tmp_path)
+    source = tmp_path / "app.py"
+    source.write_text("def run(): return 1\n", encoding="utf-8")
+    before = _commit(repo, "feat: add the app")
+    _index(tmp_path)
+    repo.create_head("feature").checkout()
+    source.write_text("def run(): return 2\n", encoding="utf-8")
+    after = _commit(repo, "fix: keep the worker alive because the queue can reconnect")
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["diff", before, after, "--format", "json"])
+    assert result.exit_code == 0, result.output
+    items = json.loads(result.stdout)["changes"]
+    assert [(item["kind"], item["source_ref"]) for item in items] == [("added", f"commit {after}")]

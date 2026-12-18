@@ -82,6 +82,7 @@ class Edge(BaseModel):
     kind: str = Field(description="uses / defined_by / contains")
     file_path: str = Field(default="", description="File where the edge appears")
     line: int = Field(default=1, ge=1, description="Line where the edge appears")
+    resolution: str = Field(default="", description="Call resolution: import / heuristic")
 
     valid_from: datetime | None = None
     valid_to: datetime | None = None

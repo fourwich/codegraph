@@ -63,6 +63,12 @@ _MESSAGES: Final[dict[str, dict[str, str]]] = {
         "en": "No active code node covers this line",
         "zh": "没有代码节点覆盖这一行",
     },
+    "empty.stale_index": {
+        "en": "The source could not be verified against this index. Run codegraph index. "
+              "For Git repositories, commit saved changes first.",
+        "zh": "当前源码与索引不一致，请运行 codegraph index。"
+              "Git 仓库需要先提交已保存的改动。",
+    },
     "empty.no_index": {
         "en": "This repository has no indexed graph yet",
         "zh": "这个仓库还没有建立索引",

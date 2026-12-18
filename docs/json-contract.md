@@ -139,3 +139,10 @@ codegraph decisions --json | jq '.count'
 ```
 
 The shapes are pinned by `tests/test_json_contract.py`.
+
+
+A current `why` query against changed source returns exit code `1` with
+`stale: true`, an `error` message, and empty decision arrays. Re-index after
+committing saved edits if the repository uses Git. In the Web API, `uses` edges
+report `resolution: "import"` for matched Python imports or
+`resolution: "heuristic"` for name matching.

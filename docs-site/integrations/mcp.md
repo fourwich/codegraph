@@ -1,9 +1,9 @@
 # CodeGraph MCP
 
-Download the wheel from the [development preview](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev0). Install it with the MCP extra, then index the repository.
+Download the wheel from the [development preview](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev1). Install it with the MCP extra, then index the repository.
 
 ```bash
-python -m pip install "./codegraphx-0.4.0.dev0-py3-none-any.whl[mcp]"
+python -m pip install "./codegraphx-0.4.0.dev1-py3-none-any.whl[mcp]"
 codegraph index /path/to/repo
 ```
 

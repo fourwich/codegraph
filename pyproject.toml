@@ -1,6 +1,6 @@
 [project]
 name = "codegraphx"
-version = "0.4.0.dev0"
+version = "0.4.0.dev1"
 description = "Turn code structure, history, and design decisions into one queryable graph"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -96,7 +96,11 @@ artifacts = ["src/codegraph/web/static/**"]
 include = [
     "src/codegraph/**",
     "tests/**",
+    "docs/assets/**",
+    "skills/codegraph-why/SKILL.md",
+    ".dsh/skills/codegraph-why/SKILL.md",
     "README.md",
+    "README.zh-CN.md",
     "LICENSE",
     "CHANGELOG.md",
     "pyproject.toml",

@@ -19,8 +19,10 @@ pytest -q
 
 ## Run the Docker visualizer
 
-Mount the indexed workspace and bind the published port to loopback.
+Build the image from a current CodeGraph checkout. Run the graph viewer against
+an indexed workspace and bind the published port to loopback.
 
 ```bash
-docker run --rm -p 127.0.0.1:8080:8080 -v "/path/to/repo:/workspace" ghcr.io/fourwich/codegraph:latest
+docker build -t codegraph-local .
+docker run --rm -p 127.0.0.1:8080:8080 -v "/path/to/repo:/workspace" codegraph-local
 ```

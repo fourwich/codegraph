@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime
+from importlib.util import resolve_name
 from pathlib import Path
 
 from codegraph.models import CodeNode, Edge
@@ -110,12 +111,8 @@ class BaseParser(ABC):
     ) -> list[Edge]:
         """Match call sites to known nodes and emit uses edges.
 
-        When several nodes share the callee's name, a candidate in the file that
-        makes the call wins. ``helper()`` almost always means the ``helper``
-        defined next to it, not the identically named symbol in another package.
-        Cross-file fan-out is only kept when nothing local matches, so the
-        remaining ambiguity is the documented name-matching limitation rather
-        than a silent false edge.
+        Explicit Python imports resolve against indexed modules. Other callees
+        use name matching and carry a heuristic label in the graph.
         """
         sites = self._calls if calls is None else calls
         by_name: dict[str, list[CodeNode]] = {}
@@ -124,34 +121,59 @@ class BaseParser(ABC):
             callers.setdefault((node.file_path, node.name), []).append(node)
         for node in {n.uid: n for n in [*nodes, *(scope or [])]}.values():
             by_name.setdefault(node.name, []).append(node)
-        edges: list[Edge] = []
-        seen: set[tuple[str, str, int]] = set()
+        edges: dict[tuple[str, str], Edge] = {}
 
         for caller_name, callee_name, line, file_path in sites:
             caller = self._find_caller(
                 callers.get((file_path, caller_name), []), caller_name, line, file_path
             )
-            targets = by_name.get(callee_name, [])
-            if caller is None or not targets:
+            if caller is None:
                 continue
-            local = [t for t in targets if t.file_path == file_path]
-            if local:
-                targets = local
+            module, dot, symbol = callee_name.rpartition(".")
+            resolution = "heuristic"
+            if dot and caller.language == "python":
+                if callee_name.startswith(".") and not module.strip("."):
+                    module += "."
+                targets = self._import_targets(by_name.get(symbol, []), file_path, module)
+                resolution = "import"
+            else:
+                candidates = by_name.get(callee_name, [])
+                targets = [n for n in candidates if n.file_path == file_path] or candidates
             for target in targets:
-                key = (caller.uid, target.uid, line)
-                if key in seen:
+                key = (caller.uid, target.uid)
+                existing = edges.get(key)
+                if existing is not None and (
+                    existing.resolution == "import" or resolution == "heuristic"
+                ):
                     continue
-                seen.add(key)
-                edges.append(
-                    Edge(
-                        from_uid=caller.uid,
-                        to_uid=target.uid,
-                        kind="uses",
-                        file_path=file_path,
-                        line=line,
-                    )
+                edges[key] = Edge(
+                    from_uid=caller.uid, to_uid=target.uid, kind="uses",
+                    file_path=file_path, line=line, resolution=resolution,
                 )
-        return edges
+        return list(edges.values())
+
+    @staticmethod
+    def _import_targets(
+        candidates: list[CodeNode], caller_file: str, module: str
+    ) -> list[CodeNode]:
+        """Match a Python import to a unique module in the indexed source tree."""
+        relative = module.startswith(".")
+        if relative:
+            parent = ".".join(Path(caller_file).parts[:-1])
+            try:
+                module = resolve_name(module, parent)
+            except ImportError:
+                return []
+        stem = module.replace(".", "/")
+        module_files = (stem + ".py", stem + "/__init__.py")
+        matches = [
+            n for n in candidates if n.language == "python" and n.parent_uid is None
+            and (
+                n.file_path in module_files
+                or (not relative and any(n.file_path.endswith("/" + p) for p in module_files))
+            )
+        ]
+        return matches if len({n.file_path for n in matches}) == 1 else []
 
     @staticmethod
     def _find_caller(

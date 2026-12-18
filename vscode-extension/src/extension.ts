@@ -58,7 +58,8 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       const doc = editor.document;
       if (doc.isDirty) {
-        void vscode.window.showInformationMessage("CodeGraph uses indexed source line numbers.");
+        void vscode.window.showWarningMessage("CodeGraph: save the file before querying this line.");
+        return;
       }
       const line = editor.selection.active.line + 1;
       const folder = vscode.workspace.getWorkspaceFolder(doc.uri);

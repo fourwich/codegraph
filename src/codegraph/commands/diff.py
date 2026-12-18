@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
+from codegraph.commands.index import BACKTICKED_PATH, _commit_sha_from_ref, parse_governs
+from codegraph.decisions.sources import decisions_from_documents_at, extract_from_commits
+from codegraph.git.history import GitHistory
 from codegraph.git.refs import RefError, resolve_ref
 from codegraph.i18n import help_text
 from codegraph.models import Decision, DecisionChange, select_decisions
-from codegraph.storage import connect, db_path_for_root, find_db, scoped_decisions
+from codegraph.storage import connect, db_path_for_root, find_db, scope_matches, scoped_decisions
 
 console = Console()
 
@@ -51,7 +55,10 @@ def compute_changes(
                     new_status=dec.status.value,
                 )
             )
-        elif prev.status != dec.status or prev.content != dec.content or prev.reason != dec.reason:
+        elif (
+            prev.status != dec.status or prev.content != dec.content or prev.reason != dec.reason
+            or prev.alternatives != dec.alternatives or prev.constraints != dec.constraints
+        ):
             out.append(
                 DecisionChange(
                     kind="changed",
@@ -138,6 +145,28 @@ def render_json(changes: list[DecisionChange]) -> None:
     console.print_json(json.dumps(payload, ensure_ascii=False))
 
 
+def _decisions_at_ref(
+    history: GitHistory,
+    recorded: list[Decision],
+    sha: str,
+    at: datetime,
+    scope: str,
+    ancestors: set[str],
+) -> list[Decision]:
+    decisions = [d for d in recorded if _commit_sha_from_ref(d.source_ref) in ancestors]
+    for decision, body in decisions_from_documents_at(history, sha, at):
+        paths = parse_governs(body)
+        if not paths:
+            paths = BACKTICKED_PATH.findall(body or decision.content)
+        if scope_matches(decision.file_path, scope) or any(
+            scope_matches(path, scope)
+            or scope_matches(scope, path)
+            for path in paths
+        ):
+            decisions.append(decision)
+    return select_decisions(decisions)
+
+
 def diff_command(
     from_ref: str = typer.Argument(
         ...,
@@ -168,10 +197,6 @@ def diff_command(
         console.print(f"[bold red]Invalid argument[/] {exc}")
         raise typer.Exit(code=2) from exc
 
-    if from_ts > to_ts:
-        console.print("[bold red]Invalid argument[/] from must be earlier than to")
-        raise typer.Exit(code=2)
-
     db_path = find_db(root) or db_path_for_root(root)
     if not db_path.exists():
         console.print("[bold red]No index found[/] Run codegraph index first")
@@ -179,11 +204,27 @@ def diff_command(
 
     conn = connect(db_path)
     try:
-        from_decs = select_decisions(scoped_decisions(conn, scope, from_ts))
-        to_decs = select_decisions(scoped_decisions(conn, scope, to_ts))
+        indexed = scoped_decisions(conn, scope)
+        known = {
+            _commit_sha_from_ref(source_ref)
+            for (source_ref,) in conn.execute("SELECT DISTINCT source_ref FROM decisions")
+        }
     finally:
         conn.close()
 
+    history = GitHistory(root)
+    from_commits = history.reachable_commits(from_sha)
+    to_commits = history.reachable_commits(to_sha)
+    missing = (from_commits ^ to_commits) - known
+    if missing:
+        indexed.extend(
+            d for d in extract_from_commits(
+                history.root, commits=(history.commit_info(sha) for sha in sorted(missing)),
+            )
+            if scope_matches(d.file_path, scope)
+        )
+    from_decs = _decisions_at_ref(history, indexed, from_sha, from_ts, scope, from_commits)
+    to_decs = _decisions_at_ref(history, indexed, to_sha, to_ts, scope, to_commits)
     if not from_decs and not to_decs:
         if format == "json":
             render_json([])

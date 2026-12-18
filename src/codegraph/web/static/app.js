@@ -160,7 +160,8 @@
           target: dst,
           kind: e.kind || "uses",
         },
-        classes: "edge " + (e.kind || "uses"),
+        classes: "edge " + (e.kind || "uses") +
+          (e.resolution === "heuristic" ? " heuristic" : ""),
       });
     });
     const visibleDecisions = new Set(decisions.map(d => d.uid));
@@ -236,6 +237,10 @@
             "target-arrow-color": "#3dffc5",
             opacity: 0.7,
           },
+        },
+        {
+          selector: "edge.heuristic",
+          style: { "line-style": "dashed", opacity: 0.45 },
         },
         {
           selector: "edge.defined_by",
@@ -345,7 +350,8 @@
         escapeHtml(d.source_ref || "") + " · " + escapeHtml(d.status) + "</div>");
     });
     if (!records.length) {
-      body.insertAdjacentHTML("beforeend", "<p class='muted'>No decision record found</p>");
+      body.insertAdjacentHTML("beforeend", "<p class='muted'>" +
+        escapeHtml(data.error || "No decision record found") + "</p>");
     }
   }
 

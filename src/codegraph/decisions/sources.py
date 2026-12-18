@@ -98,7 +98,7 @@ def _bullets(body: str) -> list[str]:
     return [b for b in bullets if len(b) > 8]
 
 
-def extract_from_changelog(repo_path: Path) -> list[Decision]:
+def extract_from_changelog(repo_path: Path, history: GitHistory | None = None) -> list[Decision]:
     """Extract decision-like bullets from a changelog, markdown or rst.
 
     Every bullet is a candidate and the tier classifier keeps only the ones that
@@ -115,9 +115,13 @@ def extract_from_changelog(repo_path: Path) -> list[Decision]:
         logger.warning("Cannot read %s: %s", path.name, exc)
         return []
 
+    return changelog_decisions(text, path.name, _document_time(path, text, history))
+
+
+def changelog_decisions(text: str, file_path: str, timestamp: datetime) -> list[Decision]:
+    """Parse a changelog from disk or from a Git tree."""
     out: list[Decision] = []
     release_heading = ""
-    fallback = _file_time(path)
     for heading, body in _sections(text):
         version, _ = version_heading(f"{heading}: entry")
         if version:
@@ -129,9 +133,9 @@ def extract_from_changelog(repo_path: Path) -> list[Decision]:
                 extract_decisions_from_text(
                     f"{context}: {bullet}",
                     source=DecisionSource.COMMENT,
-                    source_ref=f"{path.name} · {context}",
-                    timestamp=release_date or fallback,
-                    file_path=path.name,
+                    source_ref=f"{file_path} · {context}",
+                    timestamp=release_date or timestamp,
+                    file_path=file_path,
                     confidence=0.6,
                 )
             )
@@ -231,7 +235,7 @@ def _has_rationale(message: str) -> bool:
     return any(looks_like_decision(line) for line in (message or "").splitlines())
 
 
-def extract_from_adrs(repo_path: Path) -> list[Decision]:
+def extract_from_adrs(repo_path: Path, history: GitHistory | None = None) -> list[Decision]:
     """Extract decisions from docs/adr/*.md files."""
     adr_dir = repo_path / "docs" / "adr"
     if not adr_dir.is_dir():
@@ -244,22 +248,42 @@ def extract_from_adrs(repo_path: Path) -> list[Decision]:
         except (OSError, UnicodeDecodeError) as exc:
             logger.warning("Cannot read ADR %s: %s", path, exc)
             continue
-        sections = parse_adr_markdown(text)
-        try:
-            rel = path.relative_to(repo_path).as_posix()
-        except ValueError:
-            rel = path.as_posix()
-        decision = decision_from_adr_sections(
-            sections,
-            source_ref=f"ADR {path.stem}",
-            timestamp=_file_time(path),
-            file_path=rel,
-        )
+        rel = path.relative_to(repo_path).as_posix()
+        decision = adr_decision(text, rel, _document_time(path, text, history))
         if decision:
             out.append(decision)
     return out
 
 
+def adr_decision(text: str, file_path: str, timestamp: datetime) -> Decision | None:
+    return decision_from_adr_sections(
+        parse_adr_markdown(text), source_ref=f"ADR {Path(file_path).stem}",
+        timestamp=timestamp, file_path=file_path,
+    )
+
+
+def decisions_from_documents_at(
+    history: GitHistory, sha: str, at: datetime
+) -> list[tuple[Decision, str]]:
+    """Read ADR and changelog versions directly from a selected Git tree."""
+    root_files, adr_files = history.document_paths(sha)
+    records = []
+    for path in adr_files:
+        body = history.get_file_at_commit(sha, path)
+        decision = adr_decision(body, path, history.last_change_at(sha, path) or at)
+        if decision:
+            records.append((decision, body))
+
+    by_name = {path.casefold(): path for path in root_files}
+    changelog = next(
+        (by_name[name.casefold()] for name in CHANGELOG_NAMES if name.casefold() in by_name),
+        None,
+    )
+    if changelog:
+        body = history.get_file_at_commit(sha, changelog)
+        timestamp = history.last_change_at(sha, changelog) or at
+        records.extend((d, "") for d in changelog_decisions(body, changelog, timestamp))
+    return records
 
 
 def _dedupe_key(decision: Decision) -> tuple[str, str]:
@@ -282,6 +306,7 @@ def extract_all(
     llm_model: str = "llama3.2",
     *,
     commits: Iterable[CommitInfo] | None = None,
+    history: GitHistory | None = None,
 ) -> list[Decision]:
     """Extract records from all supported sources.
 
@@ -294,8 +319,8 @@ def extract_all(
         extract_from_commits(
             repo_path, depth=depth, use_llm=use_llm, llm_model=llm_model, commits=commits
         ),
-        extract_from_adrs(repo_path),
-        extract_from_changelog(repo_path),
+        extract_from_adrs(repo_path, history),
+        extract_from_changelog(repo_path, history),
     ):
         for item in source_items:
             merged.setdefault(item.uid, item)
@@ -305,6 +330,17 @@ def extract_all(
 
     keep = {id(d) for d in by_key.values()}
     return [d for d in merged.values() if id(d) in keep]
+
+
+def _document_time(path: Path, text: str, history: GitHistory | None) -> datetime:
+    if history is not None and (head := history.head_sha()):
+        rel = path.relative_to(history.root).as_posix()
+        source = history.get_file_at_commit(head, rel)
+        if source and source.replace("\r\n", "\n") == text:
+            recorded = history.last_change_at(head, rel)
+            if recorded is not None:
+                return recorded
+    return _file_time(path)
 
 
 def _file_time(path: Path) -> datetime:

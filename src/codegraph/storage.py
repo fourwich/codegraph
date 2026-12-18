@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime, timezone
+from hashlib import blake2b
 from pathlib import Path
 
 from codegraph.models import CodeNode, Decision, DecisionTier, Edge, normalize_location_path
@@ -45,7 +46,8 @@ CREATE TABLE IF NOT EXISTS edges (
   file_path TEXT,
   line INT,
   valid_from TEXT,
-  valid_to TEXT
+  valid_to TEXT,
+  resolution TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS call_sites (
   caller TEXT NOT NULL,
@@ -54,6 +56,10 @@ CREATE TABLE IF NOT EXISTS call_sites (
   file_path TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_calls_file ON call_sites(file_path);
+CREATE TABLE IF NOT EXISTS indexed_files (
+  file_path TEXT PRIMARY KEY,
+  digest TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS index_state (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   payload TEXT NOT NULL
@@ -130,7 +136,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_decision_category(conn)
     _migrate_links(conn)
     edge_columns = {row[1] for row in conn.execute("PRAGMA table_info(edges)")}
-    for column in ("valid_from", "valid_to"):
+    for column in ("valid_from", "valid_to", "resolution"):
         if column not in edge_columns:
             conn.execute(f"ALTER TABLE edges ADD COLUMN {column} TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_file ON nodes(file_path, line_start)")
@@ -183,6 +189,7 @@ def clear_graph(conn: sqlite3.Connection, *, commit: bool = True) -> None:
     conn.execute("DELETE FROM edges")
     conn.execute("DELETE FROM nodes")
     conn.execute("DELETE FROM call_sites")
+    conn.execute("DELETE FROM indexed_files")
     conn.execute("DELETE FROM decisions")
     conn.execute("DELETE FROM decision_code_links")
     if commit:
@@ -202,7 +209,8 @@ def load_nodes(conn: sqlite3.Connection) -> list[CodeNode]:
 def load_edges(conn: sqlite3.Connection) -> list[Edge]:
     """Return every stored Edge."""
     rows = conn.execute(
-        "SELECT from_uid, to_uid, kind, file_path, line, valid_from, valid_to FROM edges"
+        "SELECT from_uid, to_uid, kind, file_path, line, valid_from, valid_to, resolution "
+        "FROM edges"
     ).fetchall()
     return [
         Edge(
@@ -213,6 +221,7 @@ def load_edges(conn: sqlite3.Connection) -> list[Edge]:
             line=max(int(r[4] or 1), 1),
             valid_from=datetime.fromisoformat(r[5]) if r[5] else None,
             valid_to=datetime.fromisoformat(r[6]) if r[6] else None,
+            resolution=r[7] or ("heuristic" if r[2] == "uses" else ""),
         )
         for r in rows
     ]
@@ -284,10 +293,11 @@ def insert_edges(
         if key in seen:
             continue
         seen.add(key)
-        rows.append((*key[:3], edge.file_path, edge.line, key[3], _dt(edge.valid_to)))
+        resolution = edge.resolution or ("heuristic" if edge.kind == "uses" else "")
+        rows.append((*key[:3], edge.file_path, edge.line, key[3], _dt(edge.valid_to), resolution))
     conn.executemany(
-        "INSERT INTO edges (from_uid, to_uid, kind, file_path, line, valid_from, valid_to) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO edges (from_uid, to_uid, kind, file_path, line, valid_from, valid_to, "
+        "resolution) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         rows,
     )
     if commit:
@@ -514,7 +524,7 @@ def list_edges_at(
     """
     prefix = normalize_location_path(scope).rstrip("/")
     sql = """
-    SELECT e.from_uid, e.to_uid, e.kind, e.file_path, e.line
+    SELECT e.from_uid, e.to_uid, e.kind, e.file_path, e.line, e.resolution
     FROM edges e
     WHERE EXISTS (
       SELECT 1 FROM nodes n_from
@@ -543,6 +553,7 @@ def list_edges_at(
             "kind": r[2] or "uses",
             "file_path": r[3] or "",
             "line": r[4] or 0,
+            "resolution": r[5] or ("heuristic" if r[2] == "uses" else ""),
         }
         for r in rows
     ]
@@ -590,6 +601,30 @@ def symbol_decisions(
         # Legacy Git graphs used historical line coordinates to create their links.
         decisions = [d for d in decisions if d.source.value == "adr"]
     return decisions
+
+
+def source_fingerprint(text: str) -> str:
+    """Fingerprint source coordinates while ignoring checkout newline conversions."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    return blake2b(normalized.encode("utf-8"), digest_size=16).hexdigest()
+
+
+def indexed_file_digest(conn: sqlite3.Connection, path: str) -> str | None:
+    row = conn.execute("SELECT digest FROM indexed_files WHERE file_path = ?", (path,)).fetchone()
+    return row[0] if row else None
+
+
+def update_indexed_files(conn: sqlite3.Connection, updates: dict[str, str | None]) -> None:
+    conn.executemany(
+        "DELETE FROM indexed_files WHERE file_path = ?",
+        ((path,) for path, digest in updates.items() if digest is None),
+    )
+    conn.executemany(
+        "INSERT INTO indexed_files VALUES (?, ?) "
+        "ON CONFLICT(file_path) DO UPDATE SET digest = excluded.digest "
+        "WHERE indexed_files.digest <> excluded.digest",
+        ((path, digest) for path, digest in updates.items() if digest is not None),
+    )
 
 
 def get_index_state(conn: sqlite3.Connection) -> dict:

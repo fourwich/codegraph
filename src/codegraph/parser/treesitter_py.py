@@ -64,8 +64,10 @@ class PythonParser(BaseParser):
         """Parse Python source text into CodeNode records."""
         rel = normalize_location_path(rel_path)
         self._calls.clear()
+        self._imports: dict[str, str] = {}
         raw = source.encode("utf-8")
         tree = Parser(_grammar_language()).parse(raw)
+        self._collect_imports(tree.root_node, raw)
         out: list[CodeNode] = []
         self._walk(
             tree.root_node,
@@ -129,24 +131,56 @@ class PythonParser(BaseParser):
             return None
         return raw[name_node.start_byte : name_node.end_byte].decode("utf-8", errors="replace")
 
+    def _collect_imports(self, root: Node, raw: bytes) -> None:
+        """Collect explicit top-level Python import bindings."""
+        for statement in root.named_children:
+            if statement.type not in {"import_statement", "import_from_statement"}:
+                continue
+            module = statement.child_by_field_name("module_name")
+            prefix = self._text(module, raw) if module is not None else ""
+            for imported in statement.children_by_field_name("name"):
+                alias = imported.child_by_field_name("alias")
+                name = imported.child_by_field_name("name") or imported
+                value = self._text(name, raw)
+                if prefix:
+                    separator = "" if prefix.endswith(".") else "."
+                    target = f"{prefix}{separator}{value}"
+                else:
+                    target = value if alias is not None else value.split(".", 1)[0]
+                local = self._text(alias, raw) if alias is not None else value.split(".", 1)[0]
+                self._imports[local] = target
+
+    @staticmethod
+    def _text(node: Node, raw: bytes) -> str:
+        return raw[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+
     def _record_call(self, node: Node, raw: bytes, rel: str, caller_name: str) -> None:
         """Record a call site with its callee name."""
         fn = node.child_by_field_name("function")
         if fn is None:
             return
-        callee = self._callee_name(fn, raw)
+        name = self._dotted_name(fn, raw)
+        root, _, suffix = name.partition(".")
+        imported = self._imports.get(root)
+        if imported:
+            callee = f"{imported}.{suffix}" if suffix else imported
+        else:
+            attr = fn.child_by_field_name("attribute")
+            callee = self._text(attr, raw) if attr is not None else name
         if not callee:
             return
         line = node.start_point[0] + 1
         self._calls.append((caller_name, callee, line, rel))
 
-    @staticmethod
-    def _callee_name(fn_node: Node, raw: bytes) -> str | None:
-        """Extract a simple callee name (identifier / attribute name)."""
-        if fn_node.type == "identifier":
-            return raw[fn_node.start_byte : fn_node.end_byte].decode("utf-8", errors="replace")
-        if fn_node.type == "attribute":
-            attr = fn_node.child_by_field_name("attribute")
-            if attr is not None:
-                return raw[attr.start_byte : attr.end_byte].decode("utf-8", errors="replace")
-        return None
+    @classmethod
+    def _dotted_name(cls, node: Node, raw: bytes) -> str:
+        if node.type == "identifier":
+            return cls._text(node, raw)
+        if node.type == "attribute":
+            receiver = node.child_by_field_name("object")
+            attr = node.child_by_field_name("attribute")
+            if receiver is not None and attr is not None:
+                prefix = cls._dotted_name(receiver, raw)
+                if prefix:
+                    return f"{prefix}.{cls._text(attr, raw)}"
+        return ""

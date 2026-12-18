@@ -32,12 +32,15 @@ from codegraph.storage import (
     find_db,
     find_node_at_line,
     find_nodes_by_name,
+    get_index_state,
+    indexed_file_digest,
     query_decisions_for_commit,
     query_decisions_for_dir,
     query_decisions_for_file,
     query_decisions_for_file_links,
     query_decisions_for_line,
     scoped_decisions,
+    source_fingerprint,
     symbol_decisions,
 )
 from codegraph.translate import MACHINE_MARK, Translator
@@ -241,9 +244,10 @@ class WhyResult:
     binding: str = "none"
     indexed: bool = False
     hidden: int = 0
+    stale: bool = False
 
     def payload(self, path: str, line: int) -> dict:
-        return {
+        value = {
             "file": path,
             "line": line,
             "node": node_to_dict(self.node) if self.node else None,
@@ -251,6 +255,26 @@ class WhyResult:
             "binding": self.binding,
             "related": [decision_to_dict(d) for d in self.related],
         }
+        if self.stale:
+            value.update(stale=True, error=t("empty.stale_index"))
+        return value
+
+
+def _source_changed(
+    conn: sqlite3.Connection, root: Path, path: str, node: CodeNode | None
+) -> bool:
+    digest = indexed_file_digest(conn, path)
+    if digest is None:
+        # Older indexes do not contain file fingerprints. Reindex to verify a hit.
+        return node is not None and bool(node.commit_sha or get_index_state(conn))
+    file = root / path
+    try:
+        if not file.resolve().is_relative_to(root.resolve()):
+            return True
+        disk = file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True
+    return source_fingerprint(disk) != digest
 
 
 def query_why(
@@ -286,6 +310,8 @@ def query_why(
             )
 
         node = node or find_node_at_line(conn, path, line, instant)
+        if at is None and _source_changed(conn, db.parent.parent, path, node):
+            return WhyResult(indexed=True, stale=True)
         direct = symbol_decisions(conn, node, instant) if node else []
         direct.extend(
             d for d in query_decisions_for_line(conn, path, line)
@@ -578,6 +604,8 @@ def why_command(
             payload["evidence"] = evidence
             payload["root"] = str(db.parent.parent)
         typer.echo(jsonlib.dumps(payload, ensure_ascii=False, indent=2))
+    elif result.stale:
+        console.print(Text(t("empty.stale_index"), style="bold yellow"))
     elif not result.indexed:
         console.print(f"[bold yellow]{t('empty.no_index')}[/]")
         console.print(f"[dim]  codegraph index . --depth 50   # {t('empty.no_index_hint')}[/]")

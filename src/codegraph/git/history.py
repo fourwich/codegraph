@@ -20,6 +20,7 @@ class CommitInfo:
     timestamp: datetime
     message: str
     changed_files: list[str] = field(default_factory=list)
+    parents: tuple[str, ...] = ()
 
 
 class GitHistory:
@@ -99,6 +100,44 @@ class GitHistory:
         )
         return [self._to_info(c) for c in commits]
 
+    def decision_commits(self, snapshots: list[CommitInfo]) -> list[CommitInfo]:
+        """Include the commits merged into the indexed first-parent window."""
+        if not any(len(commit.parents) > 1 for commit in snapshots):
+            return list(reversed(snapshots))
+        first, last = snapshots[0], snapshots[-1]
+        rev = f"{first.parents[0]}..{last.sha}" if first.parents else last.sha
+        known = {commit.sha: commit for commit in snapshots}
+        return [
+            known.get(commit.hexsha) or self._to_info(commit)
+            for commit in self._repo.iter_commits(rev)
+        ]
+
+    def reachable_commits(self, sha: str) -> set[str]:
+        """Return the ancestry Git can resolve in this checkout, including sha."""
+        return set(self._repo.git.rev_list(sha).splitlines())
+
+    def commit_info(self, sha: str) -> CommitInfo:
+        """Read metadata and changed files for a selected commit."""
+        return self._to_info(self._repo.commit(sha))
+
+    def document_paths(self, sha: str) -> tuple[list[str], list[str]]:
+        """List root documents and direct children of docs/adr at a Git ref."""
+        tree = self._repo.commit(sha).tree
+        root_files = [str(blob.path) for blob in tree.blobs]
+        try:
+            adr = tree / "docs/adr"
+        except KeyError:
+            return root_files, []
+        if adr.type != "tree":
+            return root_files, []
+        return root_files, sorted(
+            str(blob.path) for blob in adr.blobs if str(blob.path).endswith(".md")
+        )
+
+    def last_change_at(self, sha: str, path: str) -> datetime | None:
+        stamp = self._repo.git.log("-1", "--format=%ct", sha, "--", path)
+        return datetime.fromtimestamp(int(stamp), tz=timezone.utc) if stamp else None
+
     def first_parent_contains(self, head: str, ancestor: str) -> bool:
         """Check ancestry along the snapshots represented by the index."""
         return ancestor in self._repo.git.rev_list("--first-parent", head).splitlines()
@@ -158,9 +197,10 @@ class GitHistory:
         """Convert a GitPython commit into CommitInfo."""
         timestamp = datetime.fromtimestamp(commit.committed_date, tz=timezone.utc)
         changed: list[str] = []
+        parents = commit.parents if commit.hexsha not in self._shallow else ()
         try:
-            if commit.parents and commit.hexsha not in self._shallow:
-                diffs = commit.parents[0].diff(commit, create_patch=False)
+            if parents:
+                diffs = parents[0].diff(commit, create_patch=False)
                 for diff in diffs:
                     for path in (diff.a_path, diff.b_path):
                         if path and path not in changed:
@@ -177,4 +217,5 @@ class GitHistory:
             timestamp=timestamp,
             message=commit.message or "",
             changed_files=changed,
+            parents=tuple(parent.hexsha for parent in parents),
         )

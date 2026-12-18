@@ -57,7 +57,7 @@ export function renderWhyHtml(result: WhyResult, snippet: string, nonce: string)
   ${result.node ? `<div class="meta">${esc(result.node.kind)} ${esc(result.node.name)} · ${esc(result.node.commit_sha || "")}</div>` : ""}
   <pre>${esc(snippet)}</pre>
   ${body}
-  ${result.error ? '<button id="index">Index this workspace</button>' : ""}
+  ${result.error && !result.stale ? '<button id="index">Index this workspace</button>' : ""}
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     document.querySelectorAll("[data-source]").forEach(button =>

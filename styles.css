@@ -1089,3 +1089,7 @@ em {
   border-radius: 0.5rem;
 }
 .demo-capture { display: block; width: 100%; max-width: 960px; height: auto; }
+
+
+.hero__preview { margin: 0 0 1rem; color: var(--muted); }
+.hero__preview a { text-decoration: underline; text-underline-offset: 0.18em; }

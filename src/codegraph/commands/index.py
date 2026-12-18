@@ -46,6 +46,8 @@ from codegraph.storage import (
     load_nodes,
     query_all_decisions,
     set_index_state,
+    source_fingerprint,
+    update_indexed_files,
 )
 
 console = Console()
@@ -100,7 +102,7 @@ SKIP_DIRS = {
     "vendor",
 }
 
-INDEX_FORMAT = 2
+INDEX_FORMAT = 3
 
 
 def resolve_repo_path(path: Path) -> Path:
@@ -177,6 +179,8 @@ def ingest_commit(
     all_edges: list[Edge],
     call_sites: dict[str, list[CallSite]] | None = None,
     active_edges: dict[tuple[str, str, str], Edge] | None = None,
+    *,
+    file_updates: dict[str, str | None] | None = None,
 ) -> None:
     """Version declarations and re-resolve live edges in the changed snapshot."""
     calls = call_sites if call_sites is not None else {}
@@ -199,8 +203,12 @@ def ingest_commit(
         if any(_as_utc(node.valid_from) > commit.timestamp for node in before.values()):
             continue
         text = history.get_file_at_commit(commit.sha, rel)
+        if file_updates is not None:
+            file_updates[path] = source_fingerprint(text) if text else None
         parsed = parser.parse_text(path, text, commit.sha, commit.timestamp) if text else []
-        calls[path] = list(parser._calls)
+        sites = list(parser._calls)
+        changed |= calls.get(path, []) != sites
+        calls[path] = sites
         canonical: dict[str, str] = {}
         for node in _identify_nodes(parsed):
             key = (path, node.identity)
@@ -239,7 +247,12 @@ def ingest_commit(
             current, calls=[call for sites in calls.values() for call in sites]
         )
     }
-    for edge_key in previous_edges.keys() - resolved.keys():
+    changed_edges = {
+        key for key in previous_edges.keys() & resolved.keys()
+        if previous_edges[key].resolution != resolved[key].resolution
+        or previous_edges[key].line != resolved[key].line
+    }
+    for edge_key in (previous_edges.keys() - resolved.keys()) | changed_edges:
         previous_edges.pop(edge_key).valid_to = commit.timestamp
     for edge_key in sorted(resolved.keys() - previous_edges.keys()):
         edge = resolved[edge_key]
@@ -256,6 +269,7 @@ def load_decisions(
     progress_console: Console | None = None,
     *,
     commits: Iterable[CommitInfo] | None = None,
+    history: GitHistory | None = None,
 ) -> list[Decision]:
     """Extract decisions from the repository's own history and documents.
 
@@ -267,7 +281,8 @@ def load_decisions(
             but is stderr when `--json` is in use so stdout stays parseable.
     """
     decisions = extract_all(
-        repo_path, depth=depth, use_llm=use_llm, llm_model=llm_model, commits=commits
+        repo_path, depth=depth, use_llm=use_llm, llm_model=llm_model,
+        commits=commits, history=history
     )
     if not decisions:
         (progress_console or console).print(
@@ -282,7 +297,12 @@ def load_decisions(
 
 
 def _ingest_working_tree(
-    root: Path, all_nodes: list[CodeNode], all_edges: list[Edge], jobs: int = 0
+    root: Path,
+    all_nodes: list[CodeNode],
+    all_edges: list[Edge],
+    jobs: int = 0,
+    *,
+    file_updates: dict[str, str | None] | None = None,
 ) -> None:
     """Parse files currently on disk when Git history is unavailable."""
     from codegraph.parser.parallel import parse_files_parallel
@@ -303,6 +323,8 @@ def _ingest_working_tree(
             logger.warning("Read failed %s: %s", path, exc)
             continue
         items.append((rel, text))
+        if file_updates is not None:
+            file_updates[rel] = source_fingerprint(text)
 
     nodes, edges = parse_files_parallel(
         items, commit_sha="WORKTREE", valid_from=now, jobs=jobs
@@ -508,7 +530,11 @@ def bind_decisions_to_lines(
                     links.append((decision.uid, node.uid, path, node.line_start))
             continue
 
-        at = (commit_times or {}).get(sha, _as_utc(decision.timestamp))
+        if commit_times is not None and sha not in commit_times:
+            # A branch commit may use different coordinates from the merge snapshot.
+            # Keep its decision for file context without claiming a line match.
+            continue
+        at = commit_times[sha] if commit_times is not None else _as_utc(decision.timestamp)
         changed = get_changed_lines(root, sha)
         if not changed and decision.file_path and decision.line:
             changed = {decision.file_path: [decision.line]}
@@ -573,6 +599,7 @@ def write_sqlite_graph(
     state: dict | None = None,
     calls: dict[str, list[CallSite]] | None = None,
     old_calls: dict[str, list[CallSite]] | None = None,
+    file_updates: dict[str, str | None] | None = None,
 ) -> tuple[int, int, int]:
     """Publish a complete graph in one transaction, writing only changed rows."""
     conn = connect(db_path)
@@ -648,6 +675,8 @@ def write_sqlite_graph(
                     conn.executemany(
                         "INSERT INTO call_sites VALUES (?, ?, ?, ?)", calls.get(path, [])
                     )
+            if file_updates:
+                update_indexed_files(conn, file_updates)
             stats = count_nodes(conn), count_edges(conn), count_decisions(conn)
             if state is not None:
                 set_index_state(conn, {
@@ -726,6 +755,7 @@ def _build_index(
     effective_time = datetime.fromisoformat(state["time"]) if incremental else None
     commit_times = {}
     calls = old_calls.copy()
+    file_updates: dict[str, str | None] = {}
     if history is not None and head:
         live = {(n.file_path, n.identity): [n] for n in nodes if n.valid_to is None}
         live_edges = {_edge_key(e): e for e in edges if e.valid_to is None}
@@ -739,16 +769,21 @@ def _build_index(
             if index == 0 and not incremental:
                 paths = history.list_files_at_commit(commit.sha)
             snapshot = replace_commit(commit, timestamp=effective_time, changed_files=paths)
-            ingest_commit(history, snapshot, live, nodes, edges, calls, live_edges)
+            ingest_commit(
+                history, snapshot, live, nodes, edges, calls, live_edges,
+                file_updates=file_updates,
+            )
             progress.advance(task)
     else:
-        _ingest_working_tree(root, nodes, edges, jobs=jobs)
+        _ingest_working_tree(root, nodes, edges, jobs=jobs, file_updates=file_updates)
     progress.update(task, completed=len(pending) or 1)
 
     task = progress.add_task("Extract and bind decisions", total=None)
     fresh = load_decisions(
         root, depth, use_llm=use_llm, llm_model=llm_model,
-        progress_console=progress.console, commits=reversed(pending),
+        progress_console=progress.console,
+        commits=history.decision_commits(pending) if history is not None else (),
+        history=history,
     )
     decisions = old_decisions + fresh
     links = old_links + bind_decisions_to_lines(root, fresh, nodes, commit_times)
@@ -760,7 +795,7 @@ def _build_index(
         state={
             **options, "head": head, "time": effective_time.isoformat() if effective_time else "",
         },
-        calls=calls, old_calls=old_calls,
+        calls=calls, old_calls=old_calls, file_updates=file_updates,
     )
     progress.update(task, completed=1, total=1)
     return len(pending), stats

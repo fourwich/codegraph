@@ -135,7 +135,7 @@ def create_app() -> FastAPI:
         at: str = Query(default=""),
     ) -> JSONResponse:
         path = normalize_location_path(file)
-        result = query_why(_sqlite_path(), path, line, at=_parse_date(at))
+        result = query_why(_sqlite_path(), path, line, at=_parse_date(at) if at.strip() else None)
         return JSONResponse(result.payload(path, line))
 
     @app.get("/api/decisions")

@@ -75,6 +75,12 @@ _REASON_MARKERS: tuple[str, ...] = (
     " for reliability ",
 )
 
+_ZH_REASON = re.compile(r"因为|以便|为了")
+_ZH_REASON_FIRST = re.compile(
+    r"^(?P<reason>(?:因为|为了)[^，,]+)[，,]\s*(?:所以|因此)?(?P<content>.+)$"
+)
+_CJK = re.compile(r"[\u3400-\u9fff]")
+
 # Clause markers that introduce a *rejected alternative*.
 _ALT_MARKERS: tuple[str, ...] = (
     " instead of ",
@@ -178,7 +184,7 @@ def split_commit_parts(message: str) -> tuple[str, list[str]]:
 def looks_like_decision(sentence: str) -> bool:
     """Return True when a sentence contains decision rationale keywords."""
     lower = sentence.lower()
-    return any(k in lower for k in DECISION_KEYWORDS)
+    return bool(_ZH_REASON.search(sentence)) or any(k in lower for k in DECISION_KEYWORDS)
 
 
 _STRUCTURAL_SECTIONS = frozenset(
@@ -238,7 +244,7 @@ _FRAGMENT_LEADS = frozenset(
     }
 )
 _IDENTIFIER_HINT = re.compile(r"[A-Z0-9_`\[\]()\-]")
-_TRAILING = " .,;:"
+_TRAILING = " .,;:，。；："
 # "use sqlite" is two words but a statement; "same run" is two words of debris.
 _DECISION_VERBS = frozenset(
     {
@@ -432,6 +438,8 @@ def is_usable_decision_content(text: str) -> bool:
     only for decisions — a plain commit subject is still kept as history.
     """
     raw = decision_text_body(" ".join((text or "").split()).strip().rstrip(_TRAILING))
+    if len(_CJK.findall(raw)) >= 2:
+        return True
     words = raw.split()
     if len(words) < 2:
         return False
@@ -454,6 +462,18 @@ def split_content_reason(sentence: str) -> tuple[str, str]:
             right = text[idx:].strip()
             if left:
                 return left[:220], right[:500]
+    localized = decision_text_body(text)
+    reason_first = _ZH_REASON_FIRST.match(localized)
+    if reason_first:
+        content = reason_first.group("content").strip(_TRAILING)
+        reason = reason_first.group("reason").strip(_TRAILING)
+        if content and reason:
+            return content[:220], reason[:500]
+    if marker_zh := _ZH_REASON.search(localized):
+        content = localized[:marker_zh.start()].strip(_TRAILING)
+        tail = localized[marker_zh.end():].strip(_TRAILING)
+        if content and tail:
+            return content[:220], localized[marker_zh.start():].strip(_TRAILING)[:500]
     return text[:220], ""
 
 

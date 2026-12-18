@@ -11,7 +11,7 @@
 
 **Find the design decision behind a line of code.** Give CodeGraph a file and line number or a symbol. It searches commit messages, architecture decision records (ADRs), and changelogs for the recorded reason and points you back to the source. The index lives on your machine in SQLite.
 
-[Watch the 60-second demo](https://fourwich.github.io/codegraph/demo.html) · [Read the docs](https://fourwich.github.io/codegraph/docs/) · [Download the 0.4.0 development preview](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev0)
+[Watch the 60-second demo](https://fourwich.github.io/codegraph/demo.html) · [Read the docs](https://fourwich.github.io/codegraph/docs/) · [Download the 0.4.0 development preview](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev1)
 
 ## Quick start
 
@@ -32,11 +32,11 @@ The base CLI runs locally without an API key. It stores the index in `.codegraph
 
 ### Try a query with a known answer
 
-Download the Python wheel from the [development preview](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev0). Run the following from the directory containing the wheel. This example indexes CodeGraph itself and asks why its storage code uses SQLite.
+Download the Python wheel from the [development preview](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev1). Run the following from the directory containing the wheel. This example indexes CodeGraph itself and asks why its storage code uses SQLite.
 
 ```bash
-python -m pip install ./codegraphx-0.4.0.dev0-py3-none-any.whl
-git clone --depth 1 --branch preview-0.4.0.dev0 https://github.com/fourwich/codegraph.git
+python -m pip install ./codegraphx-0.4.0.dev1-py3-none-any.whl
+git clone --depth 1 --branch preview-0.4.0.dev1 https://github.com/fourwich/codegraph.git
 cd codegraph
 codegraph index .
 codegraph why insert_nodes --explain
@@ -88,7 +88,7 @@ You can query a bare symbol name such as `insert_nodes`. From outside the indexe
 | Integration | Setup |
 |---|---|
 | **Local graph viewer** | Install `codegraphx[serve]`, then run `codegraph serve` from the repository. The preview bundles the viewer's frontend assets for offline use. |
-| **VS Code** | Install the VSIX from the [preview release](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev0) using **Extensions: Install from VSIX** and make the preview CLI available on PATH. Choose **CodeGraph: Show decision** on a line of code. |
+| **VS Code** | Install the VSIX from the [preview release](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev1) using **Extensions: Install from VSIX** and make the preview CLI available on PATH. Choose **CodeGraph: Show decision** on a line of code. |
 | **MCP** | Install the preview wheel with `[mcp]` appended to its filename, then configure `codegraph-mcp --root /path/to/repo` as a stdio server. [MCP setup guide](docs-site/integrations/mcp.md) |
 | **Coding assistant skill** | Run `codegraph install-skills` or `npx skills add fourwich/codegraph`. The skill explains when to query the index and how to interpret a result. [Skill source](skills/codegraph-why/) |
 | **Ollama** | Install `codegraphx[llm]` and run `codegraph index . --use-llm` with a local Ollama server to opt into model-assisted extraction. |
@@ -116,7 +116,7 @@ python -m pip install -e ".[dev,serve,llm,mcp]"
 python -m pytest -q
 ```
 
-The full suite reports 350 tests passing and over 80% coverage. Contributions are welcome. [Contributing guide](CONTRIBUTING.md)
+The full suite reports 358 tests passing and over 80% coverage. Contributions are welcome. [Contributing guide](CONTRIBUTING.md)
 
 The original hackathon submission is preserved for reference. Use the benchmark documentation for the corrected measurements. [Devpost archive](docs/devpost_edit_kit.md)
 

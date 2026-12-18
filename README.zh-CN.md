@@ -11,7 +11,7 @@
 
 **查一行代码为什么这样写。** 给 CodeGraph 一个文件和行号，或者一个符号名。它会从 Git 提交说明、架构决策记录（ADR）和变更日志中寻找已记录的理由，并告诉你去哪里看原文。索引保存在本机的 SQLite 数据库里。
 
-[看 60 秒演示](https://fourwich.github.io/codegraph/demo.html) · [阅读使用文档](https://fourwich.github.io/codegraph/docs/) · [下载 0.4.0 开发预览版](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev0)
+[看 60 秒演示](https://fourwich.github.io/codegraph/demo.html) · [阅读使用文档](https://fourwich.github.io/codegraph/docs/) · [下载 0.4.0 开发预览版](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev1)
 
 ## 快速开始
 
@@ -32,11 +32,11 @@ codegraph why src/app.py:42
 
 ### 试一次有答案的查询
 
-从[开发预览版发布页](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev0)下载 Python wheel。在安装包所在的目录执行以下命令。示例会为 CodeGraph 自己建索引，并查询存储代码为什么使用 SQLite。
+从[开发预览版发布页](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev1)下载 Python wheel。在安装包所在的目录执行以下命令。示例会为 CodeGraph 自己建索引，并查询存储代码为什么使用 SQLite。
 
 ```bash
-python -m pip install ./codegraphx-0.4.0.dev0-py3-none-any.whl
-git clone --depth 1 --branch preview-0.4.0.dev0 https://github.com/fourwich/codegraph.git
+python -m pip install ./codegraphx-0.4.0.dev1-py3-none-any.whl
+git clone --depth 1 --branch preview-0.4.0.dev1 https://github.com/fourwich/codegraph.git
 cd codegraph
 codegraph index .
 codegraph why insert_nodes --explain
@@ -88,7 +88,7 @@ codegraph why insert_nodes --explain
 | 集成 | 怎样使用 |
 |---|---|
 | **本地图谱** | 安装 `codegraphx[serve]`，在仓库内运行 `codegraph serve`。预览版自带网页所需资源，断网也可以打开图谱。 |
-| **VS Code** | 从[预览版发布页](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev0)下载 VSIX，在扩展面板中选择「从 VSIX 安装」，并将配套的预览版 CLI 加入 PATH。在代码行上选择 **CodeGraph: Show decision** 即可查询。 |
+| **VS Code** | 从[预览版发布页](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev1)下载 VSIX，在扩展面板中选择「从 VSIX 安装」，并将配套的预览版 CLI 加入 PATH。在代码行上选择 **CodeGraph: Show decision** 即可查询。 |
 | **MCP** | 安装预览版 wheel 时在文件名后加上 `[mcp]`，再把 `codegraph-mcp --root /path/to/repo` 配置为 stdio 服务。[MCP 配置指南](docs-site/integrations/mcp.md) |
 | **编程助手技能** | 运行 `codegraph install-skills`，或使用 `npx skills add fourwich/codegraph`。技能会告诉助手何时查索引，以及怎样解读查询结果。[技能源码](skills/codegraph-why/) |
 | **Ollama** | 安装 `codegraphx[llm]`，启动本地 Ollama 后运行 `codegraph index . --use-llm`，按需启用模型辅助抽取。 |
@@ -116,7 +116,7 @@ python -m pip install -e ".[dev,serve,llm,mcp]"
 python -m pytest -q
 ```
 
-完整测试包含 350 个测试，覆盖率 80% 以上。欢迎提交问题、案例和代码改进。[贡献指南](CONTRIBUTING.md)
+完整测试包含 358 个测试，覆盖率 80% 以上。欢迎提交问题、案例和代码改进。[贡献指南](CONTRIBUTING.md)
 
 早期参赛提交保留在存档中。更新后的测量数据以仓库的性能基准文档为准。[Devpost 存档](docs/devpost_edit_kit.md)
 

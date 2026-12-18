@@ -116,3 +116,28 @@ def test_extract_from_commits_and_changelog(tmp_path: Path) -> None:
     assert changelog
     assert all(d.source_ref.startswith("CHANGELOG") for d in changelog)
     assert {d.file_path for d in changelog} == {"CHANGELOG.md"}
+
+
+def test_chinese_commit_reasons_keep_their_original_text():
+    from datetime import datetime, timezone
+
+    from codegraph.decisions.extractor import decision_from_commit_subject
+    from codegraph.models import DecisionTier
+
+    cases = (
+        ("使用 SQLite 作为默认存储，因为用户需要离线工作。", "使用 SQLite", "用户需要离线工作"),
+        ("加入本地缓存以便客户端在断网时继续访问。", "加入本地缓存", "客户端在断网时继续访问"),
+        ("为了离线访问，改用本地索引。", "改用本地索引", "离线访问"),
+        ("因为服务启动慢，所以改用本地索引。", "改用本地索引", "服务启动慢"),
+    )
+    for text, content, reason in cases:
+        decision = decision_from_commit_subject(
+            f"feat: {text}", source_ref="commit abcdef0", timestamp=datetime.now(timezone.utc)
+        )
+        assert decision and decision.tier is DecisionTier.DECISION
+        assert content in decision.content and reason in decision.reason
+
+    event = decision_from_commit_subject(
+        "docs: 更新安装说明。", source_ref="commit abcdef1", timestamp=datetime.now(timezone.utc)
+    )
+    assert event and event.tier is DecisionTier.EVENT

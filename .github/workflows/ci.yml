@@ -78,3 +78,5 @@ jobs:
       - run: npm ci
       - run: npm run compile
       - run: npx --yes @vscode/vsce@3.7.1 package --no-dependencies
+      - name: Test the DeepSeek Harness client
+        run: node ../dsh-plugin/test-client.mjs

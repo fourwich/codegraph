@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.0.dev1
+
+- Warn when the current source differs from the index before showing a decision.
+- Compare Git refs by ancestry and read the decision documents from each selected tree.
+- Keep rationale from merged branch commits as context and resolve Python module imports.
+- Recognize common Chinese rationale clauses and locate the MCP index from subdirectories.
+
+## 0.4.0.dev0
 
 - Preserve symbol and call-edge history across incremental indexes.
 - Show direct decisions and related context consistently in the CLI and Web API.
