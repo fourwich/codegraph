@@ -11,7 +11,7 @@
 
 **查一行代码为什么这样写。** 给 CodeGraph 一个文件和行号，或者一个符号名。它会从 Git 提交说明、架构决策记录（ADR）和变更日志中寻找已记录的理由，并告诉你去哪里看原文。索引保存在本机的 SQLite 数据库里。
 
-[看 60 秒演示](https://fourwich.github.io/codegraph/demo.html) · [阅读使用文档](https://fourwich.github.io/codegraph/docs/) · [下载 0.4.0 开发预览版](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev1)
+[看 60 秒演示](https://fourwich.github.io/codegraph/demo.html) · [阅读使用文档](https://fourwich.github.io/codegraph/docs/) · [下载 CodeGraph 0.4.0](https://github.com/fourwich/codegraph/releases/tag/v0.4.0)
 
 ## 快速开始
 
@@ -32,11 +32,11 @@ codegraph why src/app.py:42
 
 ### 试一次有答案的查询
 
-从[开发预览版发布页](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev1)下载 Python wheel。在安装包所在的目录执行以下命令。示例会为 CodeGraph 自己建索引，并查询存储代码为什么使用 SQLite。
+下面的命令从 GitHub 安装 CodeGraph 0.4.0，为项目自身建立索引，并查询存储代码为什么使用 SQLite。
 
 ```bash
-python -m pip install ./codegraphx-0.4.0.dev1-py3-none-any.whl
-git clone --depth 1 --branch preview-0.4.0.dev1 https://github.com/fourwich/codegraph.git
+python -m pip install https://github.com/fourwich/codegraph/releases/download/v0.4.0/codegraphx-0.4.0-py3-none-any.whl
+git clone --depth 1 --branch v0.4.0 https://github.com/fourwich/codegraph.git
 cd codegraph
 codegraph index .
 codegraph why insert_nodes --explain
@@ -55,7 +55,7 @@ codegraph why insert_nodes --explain
 
 ## 如何读结果
 
-预览版会说明结果是怎么找到的。与当前符号关联的决策会作为直接依据，文件、提交或目录范围内的记录会列为相关背景。普通改动归在历史记录里，可通过 `--include-events` 查看。索引里查不到相应理由时，`why` 会明确提示。
+CodeGraph 会说明结果是怎么找到的。与当前符号关联的决策会作为直接依据，文件、提交或目录范围内的记录会列为相关背景。普通改动归在历史记录里，可通过 `--include-events` 查看。索引里查不到相应理由时，`why` 会明确提示。
 
 如果你维护自己的 ADR，可以在 Markdown 文件里注明这项决定适用于哪段代码，之后便能从相关代码查询这条设计记录。
 
@@ -87,9 +87,9 @@ codegraph why insert_nodes --explain
 
 | 集成 | 怎样使用 |
 |---|---|
-| **本地图谱** | 安装 `codegraphx[serve]`，在仓库内运行 `codegraph serve`。预览版自带网页所需资源，断网也可以打开图谱。 |
-| **VS Code** | 从[预览版发布页](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev1)下载 VSIX，在扩展面板中选择「从 VSIX 安装」，并将配套的预览版 CLI 加入 PATH。在代码行上选择 **CodeGraph: Show decision** 即可查询。 |
-| **MCP** | 安装预览版 wheel 时在文件名后加上 `[mcp]`，再把 `codegraph-mcp --root /path/to/repo` 配置为 stdio 服务。[MCP 配置指南](docs-site/integrations/mcp.md) |
+| **本地图谱** | 安装 `codegraphx[serve]`，在仓库内运行 `codegraph serve`。0.4.0 自带网页所需资源，断网也可以打开图谱。 |
+| **VS Code** | 从[0.4.0 发布页](https://github.com/fourwich/codegraph/releases/tag/v0.4.0)下载 VSIX，在扩展面板中选择「从 VSIX 安装」，并将0.4.0 CLI 加入 PATH。在代码行上选择 **CodeGraph: Show decision** 即可查询。 |
+| **MCP** | 安装带 MCP 支持的 CodeGraph，再把 `codegraph-mcp --root /path/to/repo` 配置为 stdio 服务。[MCP 配置指南](docs-site/integrations/mcp.md) |
 | **编程助手技能** | 运行 `codegraph install-skills`，或使用 `npx skills add fourwich/codegraph`。技能会告诉助手何时查索引，以及怎样解读查询结果。[技能源码](skills/codegraph-why/) |
 | **Ollama** | 安装 `codegraphx[llm]`，启动本地 Ollama 后运行 `codegraph index . --use-llm`，按需启用模型辅助抽取。 |
 
@@ -105,7 +105,7 @@ codegraph why insert_nodes --explain
 | Rust | `.rs` |
 | C++ | `.cpp`、`.cc`、`.cxx`、`.hpp`、`.hh`、`.hxx`、`.h` |
 
-CodeGraph 仍处于早期阶段，支持 7 种语言。预览版沿 Git 的第一父提交历史索引已提交的源码，并读取本地 ADR 和变更日志。[架构说明](docs/architecture.md) · [性能基准](docs/benchmarks.md) · [项目的架构决策](docs/adr/)
+CodeGraph 仍处于早期阶段，支持 7 种语言。CodeGraph 沿 Git 的第一父提交历史索引已提交的源码，并读取本地 ADR 和变更日志。[架构说明](docs/architecture.md) · [性能基准](docs/benchmarks.md) · [项目的架构决策](docs/adr/)
 
 ## 开发与贡献
 

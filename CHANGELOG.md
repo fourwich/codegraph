@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- Show symbol-linked decisions, related records, and routine changes separately in the CLI and Web API.
+- Warn when a source edit makes the indexed location stale.
+- Preserve symbol and call history during incremental indexing and compare Git refs with their own decision records.
+- Bundle the offline graph viewer, add the local MCP server, and ship the VS Code 0.2.1 extension.
+- Improve rationale extraction from Chinese text and merged commits, and resolve Python module imports.
+
 ## 0.4.0.dev1
 
 - Warn when the current source differs from the index before showing a decision.

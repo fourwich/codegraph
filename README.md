@@ -11,7 +11,7 @@
 
 **Find the design decision behind a line of code.** Give CodeGraph a file and line number or a symbol. It searches commit messages, architecture decision records (ADRs), and changelogs for the recorded reason and points you back to the source. The index lives on your machine in SQLite.
 
-[Watch the 60-second demo](https://fourwich.github.io/codegraph/demo.html) · [Read the docs](https://fourwich.github.io/codegraph/docs/) · [Download the 0.4.0 development preview](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev1)
+[Watch the 60-second demo](https://fourwich.github.io/codegraph/demo.html) · [Read the docs](https://fourwich.github.io/codegraph/docs/) · [Download CodeGraph 0.4.0](https://github.com/fourwich/codegraph/releases/tag/v0.4.0)
 
 ## Quick start
 
@@ -32,11 +32,11 @@ The base CLI runs locally without an API key. It stores the index in `.codegraph
 
 ### Try a query with a known answer
 
-Download the Python wheel from the [development preview](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev1). Run the following from the directory containing the wheel. This example indexes CodeGraph itself and asks why its storage code uses SQLite.
+This example installs CodeGraph 0.4.0 from GitHub, indexes its own source, and asks why its storage code uses SQLite.
 
 ```bash
-python -m pip install ./codegraphx-0.4.0.dev1-py3-none-any.whl
-git clone --depth 1 --branch preview-0.4.0.dev1 https://github.com/fourwich/codegraph.git
+python -m pip install https://github.com/fourwich/codegraph/releases/download/v0.4.0/codegraphx-0.4.0-py3-none-any.whl
+git clone --depth 1 --branch v0.4.0 https://github.com/fourwich/codegraph.git
 cd codegraph
 codegraph index .
 codegraph why insert_nodes --explain
@@ -55,7 +55,7 @@ The result should include **ADR-001**, which chooses SQLite so developers can us
 
 ## What counts as evidence
 
-The preview groups results by how they were found. A decision linked to the symbol is direct evidence. File, commit, and directory matches appear as related context. Routine changes are history records and can be included with `--include-events`. When the index has no matching rationale, `why` says so.
+CodeGraph groups results by how they were found. A decision linked to the symbol is direct evidence. File, commit, and directory matches appear as related context. Routine changes are history records and can be included with `--include-events`. When the index has no matching rationale, `why` says so.
 
 You can link your own ADR to the code it governs by adding a declaration to the Markdown file.
 
@@ -87,9 +87,9 @@ You can query a bare symbol name such as `insert_nodes`. From outside the indexe
 
 | Integration | Setup |
 |---|---|
-| **Local graph viewer** | Install `codegraphx[serve]`, then run `codegraph serve` from the repository. The preview bundles the viewer's frontend assets for offline use. |
-| **VS Code** | Install the VSIX from the [preview release](https://github.com/fourwich/codegraph/releases/tag/preview-0.4.0.dev1) using **Extensions: Install from VSIX** and make the preview CLI available on PATH. Choose **CodeGraph: Show decision** on a line of code. |
-| **MCP** | Install the preview wheel with `[mcp]` appended to its filename, then configure `codegraph-mcp --root /path/to/repo` as a stdio server. [MCP setup guide](docs-site/integrations/mcp.md) |
+| **Local graph viewer** | Install `codegraphx[serve]`, then run `codegraph serve` from the repository. CodeGraph 0.4.0 bundles the viewer's frontend assets for offline use. |
+| **VS Code** | Install the VSIX from the [0.4.0 release](https://github.com/fourwich/codegraph/releases/tag/v0.4.0) using **Extensions: Install from VSIX** and make the 0.4.0 CLI available on PATH. Choose **CodeGraph: Show decision** on a line of code. |
+| **MCP** | Install CodeGraph with the MCP extra, then configure `codegraph-mcp --root /path/to/repo` as a stdio server. [MCP setup guide](docs-site/integrations/mcp.md) |
 | **Coding assistant skill** | Run `codegraph install-skills` or `npx skills add fourwich/codegraph`. The skill explains when to query the index and how to interpret a result. [Skill source](skills/codegraph-why/) |
 | **Ollama** | Install `codegraphx[llm]` and run `codegraph index . --use-llm` with a local Ollama server to opt into model-assisted extraction. |
 
@@ -105,7 +105,7 @@ You can query a bare symbol name such as `insert_nodes`. From outside the indexe
 | Rust | `.rs` |
 | C++ | `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx`, `.h` |
 
-CodeGraph is in alpha and supports 7 languages. The preview indexes committed source along Git's first-parent history. It also reads local ADRs and changelogs. [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md) · [Project decisions](docs/adr/)
+CodeGraph is in alpha and supports 7 languages. CodeGraph indexes committed source along Git's first-parent history. It also reads local ADRs and changelogs. [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md) · [Project decisions](docs/adr/)
 
 ## Develop and contribute
 
